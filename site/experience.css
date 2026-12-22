@@ -90,3 +90,13 @@ main[data-typeface=system]{--face:system-ui,"Microsoft YaHei",sans-serif}
 @keyframes saving{to{transform:rotate(360deg)}}main [data-saving=true] button:disabled{opacity:.5;cursor:wait}
 @media(max-width:600px){body{display:block;overflow:hidden}main{position:fixed;top:var(--viewport-top,0px);left:0;height:var(--viewport-height,100dvh);width:100%;margin:0}.keyboard-open .bottom-nav{display:none}.keyboard-open footer{padding-bottom:7px}.keyboard-open#app #thread{top:12px}#thread .quote{max-height:min(16dvh,90px)}}
 @media(prefers-reduced-motion:reduce){.save-feedback[data-state=busy]:before{animation:none}}
+
+.quick-reply{display:inline-flex;gap:5px;align-items:center;justify-content:center;min-width:44px}.quick-reply span{font-size:12px;font-weight:600}
+.voice-tools{display:flex;gap:10px;align-items:center;padding:0 15px;min-height:39px;border-top:1px solid var(--line)}
+.voice-tools button{font-size:13px;padding:0 8px;min-height:36px;color:var(--accent)}
+.voice-tools small{font-size:11px;color:var(--muted)}
+.voice-preview{display:flex;align-items:center;gap:8px;padding:0 15px 6px}.voice-preview audio{height:38px;width:calc(100% - 45px);min-width:0}.voice-preview button{font-size:12px;min-width:36px}
+.voice-message{max-width:100%;background:var(--soft);border-radius:14px;padding:6px 8px;display:flex;align-items:center;gap:4px}
+.voice-message audio{height:42px;width:235px;max-width:calc(100% - 40px)}.voice-message small{font-size:11px;white-space:nowrap}
+.message-quote{margin:2px 0 5px;border-left:2px solid var(--line);padding-left:8px;font-size:12px;max-width:90%;color:var(--muted)}
+#voiceComposer{flex-shrink:0}

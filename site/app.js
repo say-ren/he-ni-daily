@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clock=stamp=>new Date(stamp).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
 const day=stamp=>new Date(stamp).toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric'});
-let me,record,notes,offsets,fromList,requestVersion=0,noticeTimer;
+let me,record,notes,offsets,fromList,requestVersion=0,noticeTimer,voiceEnabled=false;
 const nameOf=id=>id==='A'?'练习':'茜茜';
 function notify(text){$('notice').textContent=text;$('notice').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('notice').hidden=true,3500)}
 async function api(path,data,progress){
@@ -14,7 +14,7 @@ async function api(path,data,progress){
   if(!response.ok){if(response.status===401&&path!=='/login')login();throw new Error(result.error)}
   return result;
 }
-function show(id){if(id!=='compose'&&$('compose')&&!$('compose').hidden&&activeCompose)activeCompose.persist().catch(()=>{});applyAppearance();for(const id of ['reader','datePage'])if($(id))$(id).inert=false;for(const panel of app.children)panel.hidden=panel.id!==id;$(id).classList.remove('enter');void $(id).offsetWidth;$(id).classList.add('enter')}
+function show(id){if(id!=='thread')window.diaryVoice?.leave();if(id!=='compose'&&$('compose')&&!$('compose').hidden&&activeCompose)activeCompose.persist().catch(()=>{});applyAppearance();for(const id of ['reader','datePage'])if($(id))$(id).inert=false;for(const panel of app.children)panel.hidden=panel.id!==id;$(id).classList.remove('enter');void $(id).offsetWidth;$(id).classList.add('enter')}
 function page(id,html){let panel=$(id);if(!panel){panel=document.createElement('section');panel.id=id;app.append(panel)}panel.innerHTML=html+(me&&['home','datePage','reader','compose','settings'].includes(id)?bottomNav(id):'');show(id)}
 const button=(label,action,primary=false)=>'<button data-action="'+action+'" class="'+(primary?'primary':'')+'">'+label+'</button>';
 const header=(left,title,right='')=>'<header>'+left+'<b>'+title+'</b>'+right+'</header>';
@@ -80,6 +80,7 @@ async function home(background=false){
   if(background && (!$('home') || $('home').hidden || snapshot===homeSnapshot))return;
   homeSnapshot=snapshot;
   me=feed.who;
+  voiceEnabled=feed.voiceReady===true;
   let turn=me,last='';
   if(feed.first){const f=JSON.parse(feed.first);const serial=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate());turn=(serial(new Date())-serial(new Date(f.stamp)))/86400000%2===0?f.author:(f.author==='A'?'B':'A')}
   const old=$('home'),top=old?.querySelector('.scroll')?.scrollTop||0;
@@ -97,7 +98,7 @@ async function home(background=false){
   }).join('');
   const partner=newestFirst.find(v=>v.author!==me);
   const latest=partner?'<button class="latest-entry" data-action="read:'+partner.id+'"><span class="latest-head"><b>'+nameOf(partner.author)+'最近写的'+'</b><small>'+shortDate(partner.stamp)+' · '+clock(partner.stamp)+'</small></span><span class="excerpt">'+esc(partner.preview)+'</span></button>':'';
-  const recentRows=feed.recent.map(r=>'<button class="reply-line" data-action="recent:'+r.entry+':'+r.start+':'+r.end+'"><span class="reply-body">'+nameOf(me==='A'?'B':'A')+'：'+esc(r.body)+'</span><span class="reply-source">原句 · '+esc(r.quote)+'</span></button>');
+  const recentRows=feed.recent.map(r=>'<button class="reply-line" data-action="recent:'+r.entry+':'+r.start+':'+r.end+'"><span class="reply-body">'+nameOf(me==='A'?'B':'A')+'：'+esc(r.body||('语音 · '+r.audio_seconds+'秒'))+'</span><span class="reply-source">原句 · '+esc(r.quote)+'</span></button>');
   const recent=recentRows.length?'<div class="reply-area"><div class="reply-head"><b>最近回复</b>'+(recentRows.length>1?'<button data-action="moreReplies" aria-expanded="false">更多 ›</button>':'')+'</div>'+recentRows[0]+'<div id="moreReplies" hidden>'+recentRows.slice(1).join('')+'</div></div>':'';
   page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+'</div>');
   const sc=$('home').querySelector('.scroll');
@@ -119,7 +120,7 @@ async function openDate(id){
   const entries=items.map(v=>{
     const quick=count(v.preview)<=100;
     const row='<button class="entry" data-action="dayRead:'+v.id+'"><span><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></span><span class="feed-copy"><span class="'+(quick?'short':'excerpt')+'">'+esc(v.preview)+'</span></span></button>';
-    return quick?'<div class="quick-entry">'+row+'<button class="quick-reply" data-action="quickReply:'+v.id+'" aria-label="回应这条内容" title="回应这条内容"></button></div>':row
+    return quick?'<div class="quick-entry">'+row+'<button class="quick-reply" data-action="quickReply:'+v.id+'" aria-label="回应这条内容，'+(v.reply_count||0)+' 条回复" title="回应这条内容">'+(v.reply_count?'<span>'+v.reply_count+'</span>':'')+'</button></div>':row
   }).join('');
   page('datePage',header(button('‹ 日期','home'),label)+'<div class="scroll day-entries">'+entries+'</div>');
 }
@@ -141,7 +142,7 @@ async function saveAction(panelId,statusId,task){
   finally{
     panel.dataset.saving='false';
     for(const item of controls){item.el.disabled=item.disabled;if(item.readOnly!==undefined)item.el.readOnly=item.readOnly}
-    if(panelId==='thread'&&$('reply'))for(const b of panel.querySelectorAll('[data-action=send]'))b.disabled=!$('reply').value.trim();
+    if(panelId==='thread'&&$('reply'))for(const b of panel.querySelectorAll('[data-action=send]'))b.disabled=(!$('reply').value.trim()&&!window.diaryVoice?.payload())||window.diaryVoice?.busy();
   }
 }
 async function compose(){
@@ -270,22 +271,38 @@ function selection(){
   $('quoteAction').hidden=true;getSelection().removeAllRanges();thread(q.a,q.b,false)
 }
 function list(){const groups=new Map();for(const n of notes){const key=n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
-  const rows=[...groups.values()].sort((a,b)=>a[0].start-b[0].start).map(g=>{const n=g.at(-1);return '<button class="row" data-action="thread:'+n.start+':'+n.end+'"><strong>'+esc(record.body.slice(n.start,n.end))+'</strong><small>'+g.length+' 条消息 · '+nameOf(n.author)+'：'+esc(n.body)+'</small></button>'}).join('');
+  const rows=[...groups.values()].sort((a,b)=>a[0].start-b[0].start).map(g=>{const n=g.at(-1);return '<button class="row" data-action="thread:'+n.start+':'+n.end+'"><strong>'+esc(record.body.slice(n.start,n.end))+'</strong><small>'+g.length+' 条消息 · '+nameOf(n.author)+'：'+esc(n.body||('语音 · '+n.audio_seconds+'秒'))+'</small></button>'}).join('');
   page('list',header(button('‹ 阅读','reader'),'全部批注')+'<div class="scroll">'+(rows||'<p class="empty">还没有批注</p>')+'</div>');
 }
 function thread(a,b,listOrigin,inDay=false){dayThread=inDay;offsets=[a,b];fromList=listOrigin;
-  page('thread',header(button('收起','backThread'),'这句的对话',(inDay?button('看全文','quickRead'):button(recentOrigin?'查看原句':'回到阅读','reader')))+'<div class="quote">'+esc(record.body.slice(a,b))+'</div><div class="scroll" id="msgs"></div><div id="replyStatus" class="save-feedback" role="status" hidden></div><footer><textarea id="reply" rows="1" placeholder="写回复…" maxlength="4000" aria-label="回复"></textarea>'+button('发送','send',true)+'</footer>');
+  page('thread',header(button('收起','backThread'),inDay?'这条的回应':'这句的对话',(inDay?button('看全文','quickRead'):button(recentOrigin?'查看原句':'回到阅读','reader')))+'<div class="quote">'+esc(record.body.slice(a,b))+'</div><div class="scroll" id="msgs"></div><div id="voiceComposer"></div><div id="replyStatus" class="save-feedback" role="status" hidden></div><footer><textarea id="reply" rows="1" placeholder="写回复…" maxlength="4000" aria-label="回复"></textarea>'+button('发送','send',true)+'</footer>');
   const sheet=$('thread'),underlay=$(inDay?'datePage':'reader');underlay.hidden=false;underlay.inert=true;
   sheet.setAttribute('role','dialog');sheet.setAttribute('aria-label','这句的对话');sheet.setAttribute('aria-modal','true');
   const shade=document.createElement('button');shade.className='sheet-shade';shade.dataset.action='backThread';shade.setAttribute('aria-label','收起对话');shade.tabIndex=-1; sheet.prepend(shade);
   sheet.querySelector('header button').focus({preventScroll:true});
-  const input=$('reply'),send=$('thread').querySelector('[data-action=send]');input.value=storedReply(replyKey()).body||'';
-  function adjust(){send.disabled=!input.value.trim();input.style.height='auto';input.style.height=Math.min(116,input.scrollHeight)+'px'}
+  const draftReplyKey=replyKey(),input=$('reply'),send=$('thread').querySelector('[data-action=send]');input.value=storedReply(replyKey()).body||'';
+  function adjust(){send.disabled=(!input.value.trim()&&!window.diaryVoice?.payload())||window.diaryVoice?.busy();input.style.height='auto';input.style.height=Math.min(116,input.scrollHeight)+'px'}
   input.oninput=()=>{storeReply(replyKey(),{body:input.value});$('replyStatus').hidden=true;adjust()};
   input.onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(!send.disabled)send.click()}};
+  if(voiceEnabled)window.diaryVoice.mount(draftReplyKey,$('voiceComposer'),()=>{storeReply(draftReplyKey,{body:input.value});adjust()},adjust);
+  else window.diaryVoice.leave();
   adjust();messages()
 }
-function messages(){const [a,b]=offsets;const conversation=notes.filter(n=>n.start===a&&n.end===b);$('reply').placeholder=conversation.length?'接着回复…':'写下第一句批注…';$('msgs').innerHTML=conversation.map(n=>'<div class="msg '+(n.author===me?'mine':'theirs')+'"><small>'+nameOf(n.author)+' · '+shortDate(n.stamp)+' '+clock(n.stamp)+'</small><div class="message-text">'+esc(n.body)+'</div></div>').join('');$('msgs').scrollTop=$('msgs').scrollHeight}
+function refreshReplyCounts(){
+  const count=notes.length,row=archive.find(v=>v.id===record.id);if(row)row.reply_count=count;
+  const bubble=document.querySelector('[data-action="quickReply:'+record.id+'"]');
+  if(bubble){bubble.innerHTML=count?'<span>'+count+'</span>':'';bubble.setAttribute('aria-label','回应这条内容，'+count+' 条回复')}
+}
+function messages(){
+  const [a,b]=offsets,conversation=(dayThread?notes:notes.filter(n=>n.start===a&&n.end===b)).slice().sort((x,y)=>Date.parse(x.stamp)-Date.parse(y.stamp)||x.id-y.id);
+  $('reply').placeholder=conversation.length?'接着回复…':'写下第一句回应…';
+  $('msgs').innerHTML=conversation.map(n=>'<div class="msg '+(n.author===me?'mine':'theirs')+'"><small>'+nameOf(n.author)+' · '+shortDate(n.stamp)+' '+clock(n.stamp)+'</small>'+
+    (dayThread&&(n.start!==0||n.end!==record.body.length)?'<blockquote class="message-quote">'+esc(record.body.slice(n.start,n.end))+'</blockquote>':'')+
+    (n.body?'<div class="message-text">'+esc(n.body)+'</div>':'')+
+    (n.audio?'<div class="voice-message"><audio controls preload="metadata" aria-label="'+nameOf(n.author)+'的语音" src="'+esc(n.audio)+'"></audio><small>'+n.audio_seconds+' 秒</small></div>':'')+'</div>').join('');
+  refreshReplyCounts();$('msgs').scrollTop=$('msgs').scrollHeight;
+  requestAnimationFrame(()=>{if($('thread')&&!$('thread').hidden)$('msgs').scrollTop=$('msgs').scrollHeight});
+}
 
 // 在当前浏览器直接构造 PDF，图文绘入高清页面后打包下载。
 let exportingPdf=false;
@@ -362,7 +379,7 @@ async function makeDiaryPdf(data,progress=()=>{}){
       y+=8;await text('原句：'+entry.body.slice(notes[0].start,notes[0].end),{size:15,color:'#526d54',indent:12});
       for(const n of notes.sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id)){
         await need(70);await text(author(n.author)+' · '+day(n.stamp)+' '+clock(n.stamp),{size:12,color:'#758071',indent:12});
-        await text(n.body,{size:15,indent:12});y+=7;
+        if(n.body)await text(n.body,{size:15,indent:12});if(n.audio_path||n.audio)await text('[语音 · '+n.audio_seconds+' 秒，请在网站播放]',{size:14,indent:12,color:'#667566'});y+=7;
       }
     }
     y+=18;await need(12);g.strokeStyle='#d9e1d5';g.beginPath();g.moveTo(M,y);g.lineTo(W-M,y);g.stroke();y+=15;
@@ -417,10 +434,12 @@ async function act(action){
     case 'backThread':return dayThread?show('datePage'):recentOrigin?home():fromList?list():show(readingPanel);
     case 'send':return saveAction('thread','replyStatus',async progress=>{
       const [start,end]=offsets,key=replyKey(),body=$('reply').value.trim();
-      if(!body)throw Error('先写点内容再发送');
+      const voice=window.diaryVoice.payload();
+      if(!body&&!voice)throw Error('先写点内容或录一段语音');
       const cached=storedReply(key),meta=cached.body.trim()===body&&cached.attempt?cached.attempt:attempt();
       storeReply(key,{body:$('reply').value,attempt:meta});
-      const result=await api('/notes',{entry:record.id,start,end,body,...meta},progress);
+      const result=await api('/notes',{entry:record.id,start,end,body,...(voice||{}),...meta},progress);
+      await window.diaryVoice.clear().catch(()=>{});
       replyDrafts.delete(key);try{localStorage.removeItem('reply-'+key)}catch{}
       $('reply').value='';$('reply').style.height='auto';
       if(result.note&&!notes.some(n=>n.id===result.note.id))notes.push(result.note);
@@ -434,7 +453,7 @@ async function act(action){
 }
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&$('thread')&&!$('thread').hidden){ev.preventDefault();act('backThread')}});
 app.addEventListener('pointerdown',ev=>{if(ev.target.closest('[data-action=selection]'))ev.preventDefault()});
-app.addEventListener('click',async ev=>{const b=ev.target.closest('[data-action]');if(!b)return;b.disabled=true;try{await act(b.dataset.action)}catch(err){notify(err.message)}finally{b.disabled=b.dataset.action==='send'&&!$('reply')?.value.trim()}});
+app.addEventListener('click',async ev=>{const b=ev.target.closest('[data-action]');if(!b)return;b.disabled=true;try{await act(b.dataset.action)}catch(err){notify(err.message)}finally{b.disabled=b.dataset.action==='send'&&(!$('reply')?.value.trim()&&!window.diaryVoice?.payload())}});
 home().catch(err=>{if(!$('login'))notify(err.message)});
 
 
@@ -459,3 +478,5 @@ document.addEventListener('focusin',updateViewport);
 document.addEventListener('focusout',()=>setTimeout(updateViewport,0));
 window.addEventListener('orientationchange',()=>{fullViewport=0;setTimeout(updateViewport,150)});
 updateViewport();
+
+document.addEventListener('play',event=>{if(event.target.tagName==='AUDIO')for(const player of document.querySelectorAll('audio'))if(player!==event.target)player.pause()},true);

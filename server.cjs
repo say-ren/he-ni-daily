@@ -23,6 +23,7 @@ if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name==='photo_at'))
 require('./seed.cjs')(db);
 require('./photo-samples.cjs')(db);
 db.exec('CREATE TABLE IF NOT EXISTS additions(id INTEGER PRIMARY KEY,entry INTEGER NOT NULL REFERENCES entries(id),stamp TEXT NOT NULL,body TEXT NOT NULL)');
+for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
 const sessions = new Map();
 function json(res, status, value) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'});
@@ -35,7 +36,7 @@ async function payload(req) {
   let bytes = 0;
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > 5000000) fail(413,'图片太大');
+    if (bytes > 6000000) fail(413,'图片太大');
     chunks.push(chunk);
   }
   try {return JSON.parse(Buffer.concat(chunks).toString()) || {};} catch {fail(400,'内容无效');}
@@ -87,8 +88,8 @@ const server=http.createServer(async(req,res)=>{
         FROM notes n JOIN entries e ON e.id=n.entry
         WHERE n.id IN (SELECT max(id) FROM notes WHERE author<>? GROUP BY entry,start,end)
         ORDER BY n.id DESC LIMIT 3`).all(who).map(({original,...item})=>({...item,quote:original.slice(item.start,item.end)}));
-      return json(res,200,{who,recent,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
-        entries:db.prepare('SELECT id,author,stamp,substr(body,1,120) AS preview FROM entries ORDER BY stamp DESC,id DESC').all()});
+      return json(res,200,{who,recent,voiceReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
+        entries:db.prepare('SELECT id,author,stamp,substr(body,1,120) AS preview,(SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count FROM entries ORDER BY stamp DESC,id DESC').all()});
     }
     if(req.method==='GET' && /^\/entries\/\d+$/.test(route)){
       const id=Number(route.split('/')[2]),entry=db.prepare('SELECT * FROM entries WHERE id=?').get(id);
@@ -118,12 +119,15 @@ const server=http.createServer(async(req,res)=>{
       if(![entry,start,end].every(Number.isSafeInteger))fail(400,'原文位置无效');
       const row=db.prepare('SELECT body FROM entries WHERE id=?').get(entry);
       if(!row || start<0 || end<=start || end>row.body.length)fail(400,'原文位置无效');
-      const text=clean(body,4000),stamp=requestStamp(data);
+      const audio=data.audio||null,seconds=data.audio_seconds||null;
+      if(audio&&(typeof audio!=='string'||!/^data:audio\/(webm|mp4|ogg|wav|x-wav)(;codecs=[^;,]+)?;base64,[A-Za-z0-9+/]+=*$/.test(audio)||Buffer.from(audio.split(',')[1],'base64').length>4000000||!Number.isInteger(seconds)||seconds<1||seconds>120))fail(400,'语音格式或长度无效');
+      if(typeof body!=='string'||body.length>4000||!body.trim()&&!audio)fail(400,'先写内容或录一段语音');
+      const text=body.trim(),stamp=requestStamp(data);
       db.exec('BEGIN IMMEDIATE');
       try{
         const existing=data.clientId?db.prepare('SELECT * FROM notes WHERE entry=? AND start=? AND end=? AND author=? AND stamp=? AND body=?').get(entry,start,end,who,stamp,text):null;
         if(existing){db.exec('COMMIT');return json(res,200,{note:existing})}
-        const created=db.prepare('INSERT INTO notes(entry,start,end,author,stamp,body) VALUES(?,?,?,?,?,?)').run(entry,start,end,who,stamp,text);
+        const created=db.prepare('INSERT INTO notes(entry,start,end,author,stamp,body,audio,audio_seconds) VALUES(?,?,?,?,?,?,?,?)').run(entry,start,end,who,stamp,text,audio,seconds);
         const note=db.prepare('SELECT * FROM notes WHERE id=?').get(created.lastInsertRowid);
         db.exec('COMMIT');return json(res,201,{note});
       }catch(error){db.exec('ROLLBACK');throw error}

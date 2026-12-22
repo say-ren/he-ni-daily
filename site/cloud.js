@@ -4,7 +4,7 @@ window.cloudApi = (() => {
   if (!config) return null;
   const sessionKey = 'journal-auth-' + config.url;
   let session = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
-  let refreshing,slot;
+  let refreshing,slot,voiceReady=false;
   const writes=new Map();
   function save(value) {
     if(session?.user?.id!==value?.user?.id)slot=null;
@@ -55,13 +55,15 @@ window.cloudApi = (() => {
       body: JSON.stringify(values)
     });
   }
-  async function photoUrl(path) {
+  async function signedUrl(bucket,path) {
     if (!path) return null;
-    const result = await request('/storage/v1/object/sign/photos/' + path, {
+    const result = await request('/storage/v1/object/sign/'+bucket+'/' + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 86400 })
     });
     return config.url + '/storage/v1' + result.signedURL;
   }
+  const photoUrl=path=>signedUrl('photos',path);
+  async function noteMedia(note){return note.audio_path?{...note,audio:await signedUrl('voices',note.audio_path)}:note}
   async function performApi(path, data,progress=()=>{}) {
     if (path === '/login') {
       const email = config.accounts[data.id];
@@ -84,6 +86,11 @@ window.cloudApi = (() => {
         table('notes', 'select=*,entries(body,stamp)&order=id.desc')
       ]);
       if (!membership.length) throw new Error('此账户尚未授权');
+      if(!voiceReady){
+        try{await request('/rest/v1/notes?select=audio_path,audio_seconds&limit=0');voiceReady=true}
+        catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
+      }
+      const counts=new Map();for(const n of replies)counts.set(n.entry,(counts.get(n.entry)||0)+1);
       const who = membership[0].slot, seen = new Set();slot=who;
       const recent = replies.filter(n => {
         const key = [n.entry,n.start,n.end].join(':');
@@ -93,9 +100,9 @@ window.cloudApi = (() => {
         ...n, quote: n.entries.body.slice(n.start,n.end), written: n.entries.stamp
       }));
       return {
-        who, recent, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
+        who, recent, voiceReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
         entries: entries.map(({body,...entry}) => ({
-          ...entry, preview: body.replace(/[\r\n]/g,'').length <= 100 ? body : body.slice(0,120)
+          ...entry,reply_count:counts.get(entry.id)||0, preview: body.replace(/[\r\n]/g,'').length <= 100 ? body : body.slice(0,120)
         }))
       };
     }
@@ -108,10 +115,10 @@ window.cloudApi = (() => {
       ]);
       if (!rows.length) throw new Error('内容不存在');
       const entry = rows[0]; entry.photo = await photoUrl(entry.photo);
-      return { entry, notes, additions };
+      return { entry, notes:await Promise.all(notes.map(noteMedia)), additions };
     }
     if(['/entries','/notes','/additions'].includes(path)&&data){
-      if(!data.body?.trim())throw Error('先写点内容再发送');
+      if(!data.body?.trim()&&!(path==='/notes'&&data.audio))throw Error('先写点内容再发送');
       const tableName=path.slice(1);
       if(data.clientId){
         if(!/^[a-zA-Z0-9-]{16,64}$/.test(data.clientId)||!Number.isFinite(Date.parse(data.stamp)))throw Error('保存标识无效，请刷新后重试');
@@ -119,7 +126,7 @@ window.cloudApi = (() => {
         const filter='stamp=eq.'+encodeURIComponent(data.stamp)+(tableName==='additions'?'&entry=eq.'+data.entry:'&author=eq.'+slot);
         const matches=await table(tableName,filter);
         const found=matches.find(r=>r.body===data.body&&(tableName==='entries'||r.entry===data.entry)&&(tableName!=='notes'||r.start===data.start&&r.end===data.end));
-        if(found)return tableName==='entries'?{id:found.id}:tableName==='notes'?{note:found}:{};
+        if(found)return tableName==='entries'?{id:found.id}:tableName==='notes'?{note:await noteMedia(found)}:{};
       }
       if(tableName==='entries'){
         let photo=null;
@@ -138,9 +145,19 @@ window.cloudApi = (() => {
         return {id:row.id};
       }
       progress('正在保存…');
-      const {clientId,...values}=data;
+      const {clientId,audio,audio_seconds,...values}=data;
+      if(tableName==='notes'&&audio){
+        const blob=await(await fetch(audio)).blob(),mime=blob.type.split(';')[0];
+        const ext={'audio/webm':'webm','audio/mp4':'mp4','audio/ogg':'ogg','audio/wav':'wav','audio/x-wav':'wav'}[mime];
+        if(!ext||blob.size>4000000)throw Error('语音格式不支持或文件过大');
+        const file=session.user.id+'/'+(clientId||crypto.randomUUID())+'.'+ext;
+        progress('正在上传语音…');
+        try{await request('/storage/v1/object/voices/'+file,{method:'POST',headers:{'Content-Type':mime},body:blob})}
+        catch(error){if(!(clientId&&(error.status===409||String(error.code)==='409'||error.code==='Duplicate')))throw error}
+        values.audio_path=file;values.audio_seconds=audio_seconds;progress('正在保存回应…');
+      }
       const [row]=await insert(tableName,values);
-      return tableName==='notes'?{note:row}:{};
+      return tableName==='notes'?{note:await noteMedia(row)}:{};
     }
     if (path === '/export') {
       const [entries,notes,additions] = await Promise.all([table('entries'),table('notes'),table('additions')]);
@@ -154,6 +171,13 @@ window.cloudApi = (() => {
             reader.readAsDataURL(blob);
           });
         }
+      }
+      for(const note of notes){
+        if(!note.audio_path)continue;
+        const response=await fetch(await signedUrl('voices',note.audio_path));
+        if(!response.ok)throw Error('语音备份失败，请重试');
+        const blob=await response.blob();
+        note.audio=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});
       }
       return { version: 1, exported: new Date().toISOString(), entries, notes, additions };
     }

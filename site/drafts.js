@@ -27,7 +27,7 @@ window.diaryDrafts=(()=>{
       catch{return legacy(key)}
     },
     async write(key,value){
-      if(!value.before?.trim()&&!value.after?.trim()&&!value.photo){
+      if(!value.before?.trim()&&!value.after?.trim()&&!value.photo&&!value.voice){
         await transact('readwrite',store=>store.delete(key)).catch(()=>{});
         localStorage.removeItem(flag(key));localStorage.removeItem(key+'-v2');return;
       }
