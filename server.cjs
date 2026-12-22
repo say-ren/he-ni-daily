@@ -24,6 +24,7 @@ require('./seed.cjs')(db);
 require('./photo-samples.cjs')(db);
 db.exec('CREATE TABLE IF NOT EXISTS additions(id INTEGER PRIMARY KEY,entry INTEGER NOT NULL REFERENCES entries(id),stamp TEXT NOT NULL,body TEXT NOT NULL)');
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
+for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name===column))db.exec('ALTER TABLE entries ADD COLUMN '+column+' '+type);
 const sessions = new Map();
 function json(res, status, value) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'});
@@ -36,7 +37,7 @@ async function payload(req) {
   let bytes = 0;
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > 6000000) fail(413,'图片太大');
+    if (bytes > 12000000) fail(413,'文件太大');
     chunks.push(chunk);
   }
   try {return JSON.parse(Buffer.concat(chunks).toString()) || {};} catch {fail(400,'内容无效');}
@@ -44,6 +45,11 @@ async function payload(req) {
 function requestStamp(data){
   if(data.stamp!==undefined&&!Number.isFinite(Date.parse(data.stamp)))fail(400,'保存时间无效');
   return data.stamp||new Date().toISOString();
+}
+function audioFields(data){
+  const audio=data.audio||null,seconds=data.audio_seconds||null;
+  if(audio&&(typeof audio!=='string'||!/^data:audio\/(webm|mp4|ogg|wav|x-wav)(;codecs=[^;,]+)?;base64,[A-Za-z0-9+/]+=*$/.test(audio)||Buffer.from(audio.split(',')[1],'base64').length>4000000||!Number.isInteger(seconds)||seconds<1||seconds>120))fail(400,'语音格式或长度无效');
+  return {audio,seconds:audio?seconds:null};
 }
 function clean(value,max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(400,'内容为空或过长');
@@ -53,7 +59,7 @@ const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('Referrer-Policy','no-referrer');
-  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'");
   try {
     const route=req.url;
     if(req.method==='GET' && ['/','/app.js','/app.bundle.js','/config.js','/cloud.js','/experience.css','/vendor/pdf-lib.min.js'].includes(route)){
@@ -87,9 +93,13 @@ const server=http.createServer(async(req,res)=>{
         SELECT n.entry,n.start,n.end,n.body,n.stamp,e.body AS original,e.stamp AS written
         FROM notes n JOIN entries e ON e.id=n.entry
         WHERE n.id IN (SELECT max(id) FROM notes WHERE author<>? GROUP BY entry,start,end)
-        ORDER BY n.id DESC LIMIT 3`).all(who).map(({original,...item})=>({...item,quote:original.slice(item.start,item.end)}));
-      return json(res,200,{who,recent,voiceReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
-        entries:db.prepare('SELECT id,author,stamp,substr(body,1,120) AS preview,(SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count FROM entries ORDER BY stamp DESC,id DESC').all()});
+        ORDER BY n.id DESC LIMIT 3`).all(who).map(({original,...item})=>({...item,quote:original.slice(item.start,item.end)||'这条语音'}));
+      return json(res,200,{who,recent,voiceReady:true,entryVoiceReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
+        entries:db.prepare('SELECT id,author,stamp,audio_seconds,substr(body,1,120) AS preview,(SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count FROM entries ORDER BY stamp DESC,id DESC').all()});
+    }
+    if(req.method==='GET' && /^\/entry-voice\/\d+$/.test(route)){
+      const row=db.prepare('SELECT audio,audio_seconds FROM entries WHERE id=?').get(Number(route.split('/')[2]));
+      if(!row?.audio)fail(404,'语音不存在');return json(res,200,row);
     }
     if(req.method==='GET' && /^\/entries\/\d+$/.test(route)){
       const id=Number(route.split('/')[2]),entry=db.prepare('SELECT * FROM entries WHERE id=?').get(id);
@@ -97,14 +107,16 @@ const server=http.createServer(async(req,res)=>{
       return json(res,200,{entry,additions:db.prepare('SELECT * FROM additions WHERE entry=? ORDER BY id').all(id),notes:db.prepare('SELECT * FROM notes WHERE entry=? ORDER BY id').all(id)});
     }
     if(post && route==='/entries'){
-      const data=await payload(req),body=clean(data.body,50000),photo=data.photo||null;
+      const data=await payload(req),photo=data.photo||null,{audio,seconds}=audioFields(data);
+      if(typeof data.body!=='string'||data.body.length>50000||!data.body.trim()&&!audio)fail(400,'先写内容或录一段语音');
+      const body=data.body.trim();
       if(photo && (typeof photo!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(photo)))fail(400,'照片格式无效');
       const stamp=requestStamp(data);
       db.exec('BEGIN IMMEDIATE');
       try{
         const existing=data.clientId?db.prepare('SELECT id FROM entries WHERE author=? AND stamp=? AND body=?').get(who,stamp,body):null;
         if(existing){db.exec('COMMIT');return json(res,200,{id:existing.id})}
-        const result=db.prepare('INSERT INTO entries(author,stamp,body,photo,photo_at) VALUES(?,?,?,?,?)').run(who,stamp,body,photo,Number.isSafeInteger(data.photoAt)?Math.max(0,Math.min(body.length,data.photoAt)):body.length);
+        const result=db.prepare('INSERT INTO entries(author,stamp,body,photo,photo_at,audio,audio_seconds) VALUES(?,?,?,?,?,?,?)').run(who,stamp,body,photo,Number.isSafeInteger(data.photoAt)?Math.max(0,Math.min(body.length,data.photoAt)):body.length,audio,seconds);
         db.prepare("INSERT OR IGNORE INTO settings VALUES('first',?)").run(JSON.stringify({stamp,author:who}));
         db.exec('COMMIT');return json(res,201,{id:Number(result.lastInsertRowid)});
       }catch(err){db.exec('ROLLBACK');throw err;}
@@ -117,10 +129,9 @@ const server=http.createServer(async(req,res)=>{
     if(post && route==='/notes'){
       const data=await payload(req),{entry,start,end,body}=data;
       if(![entry,start,end].every(Number.isSafeInteger))fail(400,'原文位置无效');
-      const row=db.prepare('SELECT body FROM entries WHERE id=?').get(entry);
-      if(!row || start<0 || end<=start || end>row.body.length)fail(400,'原文位置无效');
-      const audio=data.audio||null,seconds=data.audio_seconds||null;
-      if(audio&&(typeof audio!=='string'||!/^data:audio\/(webm|mp4|ogg|wav|x-wav)(;codecs=[^;,]+)?;base64,[A-Za-z0-9+/]+=*$/.test(audio)||Buffer.from(audio.split(',')[1],'base64').length>4000000||!Number.isInteger(seconds)||seconds<1||seconds>120))fail(400,'语音格式或长度无效');
+      const row=db.prepare('SELECT body,audio FROM entries WHERE id=?').get(entry);
+      if(!row || start<0 || end<start || end===start&&!(start===0&&row.audio) || end>row.body.length)fail(400,'原文位置无效');
+      const {audio,seconds}=audioFields(data);
       if(typeof body!=='string'||body.length>4000||!body.trim()&&!audio)fail(400,'先写内容或录一段语音');
       const text=body.trim(),stamp=requestStamp(data);
       db.exec('BEGIN IMMEDIATE');

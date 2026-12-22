@@ -13,7 +13,7 @@ window.diaryVoice=(()=>{
   }
   function render(state){
     if(!visible(state))return;
-    const box=state.container;box.replaceChildren();
+    const box=state.container;for(const audio of box.querySelectorAll('audio'))audio.pause();box.replaceChildren();
     const row=document.createElement('div');row.className='voice-tools';
     const record=document.createElement('button');record.type='button';
     record.textContent=state.recording?'结束录音':state.voice?'重新录音':'录音';
@@ -25,9 +25,9 @@ window.diaryVoice=(()=>{
     row.append(label);box.append(row);
     if(state.voice&&!state.recording){
       const preview=document.createElement('div');preview.className='voice-preview';
-      const player=document.createElement('audio');player.controls=true;player.preload='metadata';player.src=state.voice.audio;player.setAttribute('aria-label','待发送语音试听');
+      const player=window.voicePlayer.create({src:state.voice.audio,seconds:state.voice.audio_seconds,label:'待发送语音'});
       const remove=document.createElement('button');remove.textContent='移除';remove.disabled=state.processing;
-      remove.onclick=async()=>{player.pause();state.voice=null;await window.diaryDrafts.remove(storageKey(state.key));changed(state)};
+      remove.onclick=async()=>{window.voicePlayer.pauseAll();state.voice=null;await window.diaryDrafts.remove(storageKey(state.key));changed(state)};
       preview.append(player,remove);box.append(preview);
     }
   }

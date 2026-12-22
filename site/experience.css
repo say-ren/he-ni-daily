@@ -100,3 +100,22 @@ main[data-typeface=system]{--face:system-ui,"Microsoft YaHei",sans-serif}
 .voice-message audio{height:42px;width:235px;max-width:calc(100% - 40px)}.voice-message small{font-size:11px;white-space:nowrap}
 .message-quote{margin:2px 0 5px;border-left:2px solid var(--line);padding-left:8px;font-size:12px;max-width:90%;color:var(--muted)}
 #voiceComposer{flex-shrink:0}
+.voice-bubble{display:inline-flex;align-items:center;gap:9px;padding:3px 12px 3px 4px;min-width:155px;max-width:100%;background:var(--soft);border-radius:13px 13px 13px 3px;color:var(--accent)}
+.mine .voice-bubble{background:var(--line);border-radius:13px 13px 3px 13px}
+.voice-toggle{display:flex;align-items:center;gap:12px;min-width:100px;min-height:42px;padding:0 10px;color:inherit;flex:1}
+.voice-symbol{font-size:16px;line-height:1;width:16px}
+.voice-progress{display:block;position:relative;width:60px;height:3px;border-radius:4px;background:var(--line);overflow:hidden}
+.voice-progress>span{position:absolute;inset:0;background:var(--accent);transform:scaleX(0);transform-origin:left;transition:transform .15s linear}
+.voice-duration{font:500 13px/1.3 system-ui;white-space:nowrap;color:var(--accent)}
+.voice-bubble audio[hidden]{display:none}.voice-toggle[aria-busy=true] .voice-symbol{opacity:.4}
+.voice-preview .voice-bubble{flex:1}.voice-preview{padding:0 0 8px}.voice-slot{max-width:100%}
+#entryVoiceComposer{margin-top:16px}#entryVoiceComposer .voice-tools{padding:0;border-top:1px solid var(--line)}
+#entryAudio{margin:18px 0}.voice-entry{display:grid;grid-template-columns:3.35rem minmax(0,1fr) 44px;gap:10px;align-items:center;padding:15px 0;border-bottom:1px solid var(--line)}
+.voice-entry.long{grid-template-columns:3.35rem minmax(0,1fr)}
+.voice-entry-author{padding:0;text-align:left;align-self:start;line-height:1.7}
+.voice-entry-author .time,.voice-entry-author small{display:block}
+.voice-entry-author small{font-size:calc(var(--size) - 3px);color:var(--muted)}
+.voice-entry-content{min-width:0}.voice-entry-text{padding:0;text-align:left;font-size:var(--size);color:var(--ink);line-height:1.7;margin-bottom:7px}
+.entry-audio .voice-bubble{min-width:0;width:100%;gap:4px;padding-right:8px}
+.entry-audio .voice-toggle{min-width:0;padding-inline:7px;gap:8px}.entry-audio .voice-progress{width:45px;max-width:100%}
+@media(prefers-reduced-motion:reduce){.voice-progress>span{transition:none}}
