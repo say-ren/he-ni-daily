@@ -4,25 +4,30 @@ window.cloudApi = (() => {
   if (!config) return null;
   const sessionKey = 'journal-auth-' + config.url;
   let session = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
-  let refreshing;
+  let refreshing,slot;
+  const writes=new Map();
   function save(value) {
+    if(session?.user?.id!==value?.user?.id)slot=null;
     session = value;
     if (value) sessionStorage.setItem(sessionKey, JSON.stringify(value));
     else sessionStorage.removeItem(sessionKey);
   }
   async function request(path, options = {}, token = session?.access_token) {
-    const response = await fetch(config.url + path, {
+    let response;
+    try{response = await fetch(config.url + path, {
+      signal:AbortSignal.timeout(25000),
       ...options,
       headers: { apikey: config.key, ...(token ? { Authorization: 'Bearer ' + token } : {}), ...options.headers }
-    });
-    const result = await response.json().catch(() => ({}));
+    })}catch{throw Error('网络连接不稳定，请重试')}
+    let result;
+    try{result=response.status===204?{}:await response.json()}catch{throw Error('没有收到完整的保存结果，请重试')}
     if (!response.ok) {
       const code=result.error_code||result.code;
       const invalid=['session_not_found','session_expired','refresh_token_not_found','refresh_token_already_used','bad_jwt'].includes(code)||response.status===401;
       if(invalid)save(null);
       const message=invalid?'登录状态已失效，请重新登录':code==='invalid_credentials'?'账户或密码不正确':(result.msg||result.message||result.error_description||'云端请求失败');
       const error=new Error(message);
-      error.status=invalid?401:response.status;
+      error.status=invalid?401:response.status;error.code=result.error||result.code||result.statusCode;
       throw error;
     }
     return result;
@@ -57,7 +62,7 @@ window.cloudApi = (() => {
     });
     return config.url + '/storage/v1' + result.signedURL;
   }
-  async function api(path, data) {
+  async function performApi(path, data,progress=()=>{}) {
     if (path === '/login') {
       const email = config.accounts[data.id];
       if (!email) throw new Error('账户不存在');
@@ -79,7 +84,7 @@ window.cloudApi = (() => {
         table('notes', 'select=*,entries(body,stamp)&order=id.desc')
       ]);
       if (!membership.length) throw new Error('此账户尚未授权');
-      const who = membership[0].slot, seen = new Set();
+      const who = membership[0].slot, seen = new Set();slot=who;
       const recent = replies.filter(n => {
         const key = [n.entry,n.start,n.end].join(':');
         if (n.author === who || seen.has(key)) return false;
@@ -105,28 +110,37 @@ window.cloudApi = (() => {
       const entry = rows[0]; entry.photo = await photoUrl(entry.photo);
       return { entry, notes, additions };
     }
-    if (path === '/entries' && data) {
-      let photo = null;
-      if (data.photo) {
-        const blob = await (await fetch(data.photo)).blob();
-        photo = session.user.id + '/' + crypto.randomUUID() + '.jpg';
-        await request('/storage/v1/object/photos/' + photo, {
-          method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob
-        });
+    if(['/entries','/notes','/additions'].includes(path)&&data){
+      if(!data.body?.trim())throw Error('先写点内容再发送');
+      const tableName=path.slice(1);
+      if(data.clientId){
+        if(!/^[a-zA-Z0-9-]{16,64}$/.test(data.clientId)||!Number.isFinite(Date.parse(data.stamp)))throw Error('保存标识无效，请刷新后重试');
+        if(!slot)slot=(await table('members','select=slot'))[0]?.slot;
+        const filter='stamp=eq.'+encodeURIComponent(data.stamp)+(tableName==='additions'?'&entry=eq.'+data.entry:'&author=eq.'+slot);
+        const matches=await table(tableName,filter);
+        const found=matches.find(r=>r.body===data.body&&(tableName==='entries'||r.entry===data.entry)&&(tableName!=='notes'||r.start===data.start&&r.end===data.end));
+        if(found)return tableName==='entries'?{id:found.id}:tableName==='notes'?{note:found}:{};
       }
-      try {
-        const [row] = await insert('entries', { body: data.body, photo, photo_at: data.photoAt });
-        return { id: row.id };
-      } catch (error) {
-        if (photo) await request('/storage/v1/object/photos', {
-          method: 'DELETE', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prefixes: [photo] })
-        }).catch(() => {});
-        throw error;
+      if(tableName==='entries'){
+        let photo=null;
+        if(data.photo){
+          progress('正在上传照片…');
+          const blob=await(await fetch(data.photo)).blob();
+          photo=session.user.id+'/'+(data.clientId||crypto.randomUUID())+'.jpg';
+          try{
+            await request('/storage/v1/object/photos/'+photo,{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob});
+          }catch(error){
+            if(!(data.clientId&&(error.status===409||String(error.code)==='409'||error.code==='Duplicate')))throw error;
+          }
+        }
+        progress('正在保存日记…');
+        const [row]=await insert('entries',{body:data.body,photo,photo_at:data.photoAt,...(data.stamp?{stamp:data.stamp}:{})});
+        return {id:row.id};
       }
-    }
-    if (path === '/notes' || path === '/additions') {
-      await insert(path.slice(1), data); return {};
+      progress('正在保存…');
+      const {clientId,...values}=data;
+      const [row]=await insert(tableName,values);
+      return tableName==='notes'?{note:row}:{};
     }
     if (path === '/export') {
       const [entries,notes,additions] = await Promise.all([table('entries'),table('notes'),table('additions')]);
@@ -144,6 +158,15 @@ window.cloudApi = (() => {
       return { version: 1, exported: new Date().toISOString(), entries, notes, additions };
     }
     throw new Error('接口不存在');
+  }
+  async function api(path,data,progress){
+    if(!data?.clientId)return performApi(path,data,progress);
+    const id=data.clientId;
+    if(writes.has(id))return writes.get(id);
+    const task=(globalThis.navigator?.locks
+      ? navigator.locks.request('diary-save-'+id,()=>performApi(path,data,progress))
+      : performApi(path,data,progress)).finally(()=>writes.delete(id));
+    writes.set(id,task);return task;
   }
   return api;
 })();

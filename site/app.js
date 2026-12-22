@@ -4,17 +4,17 @@ const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clock=stamp=>new Date(stamp).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
 const day=stamp=>new Date(stamp).toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric'});
-let me,record,notes,offsets,fromList,requestVersion=0,picture='',noticeTimer;
+let me,record,notes,offsets,fromList,requestVersion=0,noticeTimer;
 const nameOf=id=>id==='A'?'练习':'茜茜';
 function notify(text){$('notice').textContent=text;$('notice').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('notice').hidden=true,3500)}
-async function api(path,data){
-  if(window.cloudApi){try{return await window.cloudApi(path,data)}catch(error){if(error.status===401&&path!=='/login')login(error.message);throw error}}
-  const response=await fetch(path,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+async function api(path,data,progress){
+  if(window.cloudApi){try{return await window.cloudApi(path,data,progress)}catch(error){if(error.status===401&&path!=='/login')login(error.message);throw error}}
+  let response;try{response=await fetch(path,data===undefined?{signal:AbortSignal.timeout(25000)}:{method:'POST',signal:AbortSignal.timeout(25000),headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})}catch{throw Error('网络连接不稳定，请重试')}
   const result=await response.json();
   if(!response.ok){if(response.status===401&&path!=='/login')login();throw new Error(result.error)}
   return result;
 }
-function show(id){applyAppearance();for(const id of ['reader','datePage'])if($(id))$(id).inert=false;for(const panel of app.children)panel.hidden=panel.id!==id;$(id).classList.remove('enter');void $(id).offsetWidth;$(id).classList.add('enter')}
+function show(id){if(id!=='compose'&&$('compose')&&!$('compose').hidden&&activeCompose)activeCompose.persist().catch(()=>{});applyAppearance();for(const id of ['reader','datePage'])if($(id))$(id).inert=false;for(const panel of app.children)panel.hidden=panel.id!==id;$(id).classList.remove('enter');void $(id).offsetWidth;$(id).classList.add('enter')}
 function page(id,html){let panel=$(id);if(!panel){panel=document.createElement('section');panel.id=id;app.append(panel)}panel.innerHTML=html+(me&&['home','datePage','reader','compose','settings'].includes(id)?bottomNav(id):'');show(id)}
 const button=(label,action,primary=false)=>'<button data-action="'+action+'" class="'+(primary?'primary':'')+'">'+label+'</button>';
 const header=(left,title,right='')=>'<header>'+left+'<b>'+title+'</b>'+right+'</header>';
@@ -55,15 +55,13 @@ function settings(){
 }
 
 function login(message=''){
-  requestVersion++;me=null;record=null;notes=[];picture='';app.replaceChildren();
+  requestVersion++;me=null;record=null;notes=[];app.replaceChildren();
   page('login','<form class="login"><h1>和你</h1><p>登录你们的私人日记</p>'+(message?'<p role="status">'+esc(message)+'</p>':'')+'<label>账户<select id="account"><option>练习</option><option>茜茜</option></select></label><label>密码<input id="password" type="password" required autocomplete="current-password"></label><button class="primary">登录</button></form>');
   app.querySelector('form').onsubmit=async ev=>{ev.preventDefault();try{await api('/login',{id:$('account').value,password:$('password').value});app.replaceChildren();await home()}catch(err){notify(err.message)}};
 }
 let homeSnapshot='',archive=[];
 const replyDrafts=new Map();
-function hasDraft(){
-  try{const d=JSON.parse(localStorage.getItem(draftKey()+'-v2'));return !!(d?.before||d?.after||d?.photo||sessionStorage.getItem(draftKey()))}catch{return false}
-}
+function hasDraft(){return window.diaryDrafts.exists(draftKey())}
 function shortDate(stamp){
   const today=new Date(),yesterday=new Date();yesterday.setDate(today.getDate()-1);
   const label=day(stamp);if(label===day(today))return '今天';if(label===day(yesterday))return '昨天';
@@ -76,6 +74,7 @@ function relationshipDay(stamp){
   return 1+Math.round((date-relationshipStart)/86400000);
 }
 async function home(background=false){
+  if(!background&&activeCompose&&!activeCompose.panel.hidden)await activeCompose.persist().catch(()=>{});
   const version=++requestVersion,feed=await api('/entries');if(version!==requestVersion)return;
   const snapshot=JSON.stringify(feed);
   if(background && (!$('home') || $('home').hidden || snapshot===homeSnapshot))return;
@@ -125,28 +124,87 @@ async function openDate(id){
   page('datePage',header(button('‹ 日期','home'),label)+'<div class="scroll day-entries">'+entries+'</div>');
 }
 const draftKey=()=>'journal-draft-'+me;
-function compose(){
-  requestVersion++;
-  const key=draftKey(),legacy=sessionStorage.getItem(key)||'';
-  let draft={before:legacy,after:'',photo:''};
-  try{Object.assign(draft,JSON.parse(localStorage.getItem(key+'-v2')||'{}'))}catch{}
-  picture=draft.photo;
+let activeCompose=null;
+function attempt(){return {clientId:crypto.randomUUID(),stamp:new Date().toISOString()}}
+async function saveAction(panelId,statusId,task){
+  const panel=$(panelId);if(!panel||panel.dataset.saving==='true')return;
+  const controls=[...panel.querySelectorAll('button,input,textarea')].map(el=>({el,disabled:el.disabled,readOnly:el.readOnly}));
+  panel.dataset.saving='true';
+  for(const {el} of controls){if(el.tagName==='TEXTAREA'||el.type==='text')el.readOnly=true;else el.disabled=true}
+  function status(message,state='busy'){
+    const box=$(statusId);if(!box)return;box.hidden=false;box.dataset.state=state;box.replaceChildren(document.createTextNode(message));
+    if(state==='error'){const retry=document.createElement('button');retry.textContent='重试';retry.dataset.action=panelId==='compose'?'publish':'send';box.append(retry)}
+  }
+  status('正在保存…');
+  try{await task(status)}
+  catch(error){status(error.message+'，内容已保留。','error');throw error}
+  finally{
+    panel.dataset.saving='false';
+    for(const item of controls){item.el.disabled=item.disabled;if(item.readOnly!==undefined)item.el.readOnly=item.readOnly}
+    if(panelId==='thread'&&$('reply'))for(const b of panel.querySelectorAll('[data-action=send]'))b.disabled=!$('reply').value.trim();
+  }
+}
+async function compose(){
+  const version=++requestVersion,key=draftKey(),owner=me;
+  const loaded=await window.diaryDrafts.read(key);
+  if(version!==requestVersion||me!==owner)return;
+  let legacy='';try{legacy=sessionStorage.getItem(key)||''}catch{}
+  let draft={before:legacy,after:'',photo:'',...loaded},imageData=draft.photo||'',timer,revision=0;
   page('compose',header(button('‹ 返回','home'),'写一页',button('发表','publish',true))+
-    '<div class="scroll paper"><small>'+day(new Date())+'　·　'+nameOf(me)+'</small><textarea id="body" aria-label="记录正文" placeholder="今天想记点什么？"></textarea><figure id="draftFig"><img id="preview" alt="待发表照片"><button id="removePhoto" aria-label="移除照片">移除</button></figure><textarea id="afterPhoto" aria-label="照片后的文字" placeholder="接着写…"></textarea></div><footer class="tools"><button id="pickPhoto">＋ 照片</button><input id="file" hidden type="file" accept="image/*"><small id="saved" role="status"></small></footer>');
-  const before=$('body'),after=$('afterPhoto'),picker=$('file'),panel=$('compose'),submit=panel.querySelector('[data-action=publish]');
+    '<div id="composeFeedback" class="save-feedback" role="status" hidden></div><div class="scroll paper"><small>'+day(new Date())+'　·　'+nameOf(me)+'</small><textarea id="body" maxlength="50000" aria-label="记录正文" placeholder="今天想记点什么？"></textarea><figure id="draftFig"><img id="preview" alt="待发表照片"><button id="removePhoto" aria-label="移除照片">移除</button></figure><textarea id="afterPhoto" maxlength="50000" aria-label="照片后的文字" placeholder="接着写…"></textarea></div><footer class="tools"><button id="pickPhoto">＋ 照片</button><input id="file" hidden type="file" accept="image/*"><small id="saved" role="status"></small></footer>');
+  const before=$('body'),after=$('afterPhoto'),picker=$('file'),panel=$('compose'),saved=$('saved'),submit=panel.querySelector('[data-action=publish]');
   const resize=t=>{t.style.height='auto';t.style.height=Math.max(58,t.scrollHeight)+'px'};
-  function draw(){before.value=draft.before;after.value=draft.after;$('draftFig').hidden=after.hidden=!picture;if(picture)$('preview').src=picture;$('pickPhoto').textContent=picture?'更换照片':'＋ 照片';resize(before);resize(after)}
-  function save(){draft={before:before.value,after:after.value,photo:picture};try{localStorage.setItem(key+'-v2',JSON.stringify(draft));$('saved').textContent='草稿已保存'}catch{$('saved').textContent='本机空间不足，草稿未保存'}submit.disabled=!before.value.trim()&&!after.value.trim()||picker.disabled}
-  draw();submit.disabled=!before.value.trim()&&!after.value.trim();if(draft.before||picture)$('saved').textContent='已恢复草稿';
-  for(const t of [before,after])t.oninput=()=>{resize(t);save()};
+  function snapshot(){return {before:before.value,after:after.value,photo:imageData,attempt:draft.attempt}}
+  async function persist(){
+    clearTimeout(timer);const current=revision,value=snapshot();
+    try{await window.diaryDrafts.write(key,value);if(revision===current)saved.textContent='草稿已保存到本机'}
+    catch(error){saved.textContent='本机空间不足，草稿暂未保存';throw error}
+  }
+  function changed(){
+    revision++;draft.attempt=null;panel.querySelector('#composeFeedback').hidden=true;saved.textContent='正在保存草稿…';
+    submit.disabled=!before.value.trim()&&!after.value.trim();clearTimeout(timer);
+    timer=setTimeout(()=>persist().catch(()=>{}),250);
+  }
+  function draw(){before.value=draft.before;after.value=draft.after;$('draftFig').hidden=after.hidden=!imageData;if(imageData)$('preview').src=imageData;$('pickPhoto').textContent=imageData?'更换照片':'＋ 照片';resize(before);resize(after)}
+  draw();submit.disabled=!before.value.trim()&&!after.value.trim();if(draft.before||imageData)saved.textContent='已恢复本机草稿';
+  activeCompose={key,panel,persist,async publish(progress){
+    const first=before.value.trim(),last=after.value.trim(),body=[first,last].filter(Boolean).join('\n');
+    if(!body)throw Error('先写点内容再发表');
+    if(body.length>50000)throw Error('内容超过 50000 字，请分成两篇');
+    draft.attempt??=attempt();
+    await persist().catch(()=>{});
+    await api('/entries',{body,photo:imageData,photoAt:first.length,...draft.attempt},progress);
+    clearTimeout(timer);activeCompose=null;await window.diaryDrafts.remove(key).catch(()=>{});
+    // 清空已保存的编辑内容，防止离开页面时再次写回旧草稿。
+    before.value='';after.value='';imageData='';draft={};
+    try{await home();notify('已保存到日记')}catch{if($('home'))show('home');notify('日记已保存，稍后刷新列表即可')}
+  }};
+  for(const t of [before,after])t.oninput=()=>{resize(t);changed()};
   $('pickPhoto').onclick=()=>picker.click();
-  $('removePhoto').onclick=()=>{draft.before=[before.value,after.value].filter(Boolean).join('\n');draft.after='';picture='';draw();save();before.focus()};
-  picker.onchange=async()=>{if(!picker.files.length)return;const cursor=before.selectionEnd;picker.disabled=submit.disabled=true;
-    try{const bitmap=await createImageBitmap(picker.files[0]);const scale=Math.min(1,1400/Math.max(bitmap.width,bitmap.height));const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();if(panel.hidden||picker!==$('file'))return;
-      draft=picture?{before:before.value,after:after.value}:{before:before.value.slice(0,cursor),after:before.value.slice(cursor)};
-      picture=canvas.toDataURL('image/jpeg',.8);draw();after.focus();after.setSelectionRange(0,0);
-    }catch{notify('照片读取失败，请重新选择')}finally{picker.disabled=false;picker.value='';if(!panel.hidden&&picker===$('file'))save()}
+  $('removePhoto').onclick=()=>{draft.before=[before.value,after.value].filter(Boolean).join('\n');draft.after='';imageData='';draw();changed();persist().catch(()=>{});before.focus()};
+  picker.onchange=async()=>{
+    if(!picker.files.length)return;
+    const cursor=before.selectionEnd,buttons=[...panel.querySelectorAll('button')].map(b=>({b,disabled:b.disabled}));
+    for(const {b} of buttons)b.disabled=true;before.readOnly=after.readOnly=true;picker.disabled=true;saved.textContent='正在处理照片…';
+    try{
+      const bitmap=await createImageBitmap(picker.files[0]),scale=Math.min(1,1400/Math.max(bitmap.width,bitmap.height)),canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+      const g=canvas.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,canvas.width,canvas.height);g.drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
+      draft=imageData?{before:before.value,after:after.value}:{before:before.value.slice(0,cursor),after:before.value.slice(cursor)};
+      imageData=canvas.toDataURL('image/jpeg',.8);draw();changed();await persist();
+      if(!panel.hidden){after.focus();after.setSelectionRange(0,0)}
+    }catch(error){notify(error.message||'照片读取失败，请重新选择')}
+    finally{picker.disabled=false;picker.value='';before.readOnly=after.readOnly=false;for(const {b,disabled} of buttons)b.disabled=disabled;submit.disabled=!before.value.trim()&&!after.value.trim()}
   };
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&activeCompose&&!activeCompose.panel.hidden)activeCompose.persist().catch(()=>{})});
+window.addEventListener('pagehide',()=>{if(activeCompose&&!activeCompose.panel.hidden)activeCompose.persist().catch(()=>{})});
+function storedReply(key){
+  try{return JSON.parse(localStorage.getItem('reply-'+key))||{body:replyDrafts.get(key)||''}}catch{return {body:replyDrafts.get(key)||''}}
+}
+function storeReply(key,value){
+  replyDrafts.set(key,value.body);
+  try{localStorage.setItem('reply-'+key,JSON.stringify(value))}catch{}
 }
 const readingPanel='reader';
 const replyKey=()=>[me,record.id,...offsets].join(':');
@@ -216,14 +274,14 @@ function list(){const groups=new Map();for(const n of notes){const key=n.start+'
   page('list',header(button('‹ 阅读','reader'),'全部批注')+'<div class="scroll">'+(rows||'<p class="empty">还没有批注</p>')+'</div>');
 }
 function thread(a,b,listOrigin,inDay=false){dayThread=inDay;offsets=[a,b];fromList=listOrigin;
-  page('thread',header(button('收起','backThread'),'这句的对话',(inDay?button('看全文','quickRead'):button(recentOrigin?'查看原句':'回到阅读','reader')))+'<div class="quote">'+esc(record.body.slice(a,b))+'</div><div class="scroll" id="msgs"></div><footer><textarea id="reply" rows="1" placeholder="写回复…" maxlength="4000" aria-label="回复"></textarea>'+button('发送','send',true)+'</footer>');
+  page('thread',header(button('收起','backThread'),'这句的对话',(inDay?button('看全文','quickRead'):button(recentOrigin?'查看原句':'回到阅读','reader')))+'<div class="quote">'+esc(record.body.slice(a,b))+'</div><div class="scroll" id="msgs"></div><div id="replyStatus" class="save-feedback" role="status" hidden></div><footer><textarea id="reply" rows="1" placeholder="写回复…" maxlength="4000" aria-label="回复"></textarea>'+button('发送','send',true)+'</footer>');
   const sheet=$('thread'),underlay=$(inDay?'datePage':'reader');underlay.hidden=false;underlay.inert=true;
   sheet.setAttribute('role','dialog');sheet.setAttribute('aria-label','这句的对话');sheet.setAttribute('aria-modal','true');
   const shade=document.createElement('button');shade.className='sheet-shade';shade.dataset.action='backThread';shade.setAttribute('aria-label','收起对话');shade.tabIndex=-1; sheet.prepend(shade);
   sheet.querySelector('header button').focus({preventScroll:true});
-  const input=$('reply'),send=$('thread').querySelector('[data-action=send]');input.value=replyDrafts.get(replyKey())||'';
+  const input=$('reply'),send=$('thread').querySelector('[data-action=send]');input.value=storedReply(replyKey()).body||'';
   function adjust(){send.disabled=!input.value.trim();input.style.height='auto';input.style.height=Math.min(116,input.scrollHeight)+'px'}
-  input.oninput=()=>{replyDrafts.set(replyKey(),input.value);adjust()};
+  input.oninput=()=>{storeReply(replyKey(),{body:input.value});$('replyStatus').hidden=true;adjust()};
   input.onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(!send.disabled)send.click()}};
   adjust();messages()
 }
@@ -336,8 +394,8 @@ async function act(action){
       const link=document.createElement('a');link.href=url;link.download='journal-backup.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);return
     }
     case 'logout':await api('/logout',{});replyDrafts.clear();return login();
-    case 'compose':return compose();
-    case 'publish':{const before=$('body').value.trim(),after=$('afterPhoto').value.trim();await api('/entries',{body:[before,after].filter(Boolean).join('\n'),photo:picture,photoAt:before.length});localStorage.removeItem(draftKey()+'-v2');sessionStorage.removeItem(draftKey());await home();notify('已发表');return}
+    case 'compose':if($('compose')&&!$('compose').hidden)return;return compose();
+    case 'publish':return saveAction('compose','composeFeedback',progress=>activeCompose.publish(progress));
     case 'date':return openDate(Number(x));
     case 'quickReply':{
       const version=++requestVersion,data=await api('/entries/'+Number(x));
@@ -357,7 +415,19 @@ async function act(action){
     case 'list':return list();
     case 'thread':return thread(Number(x),Number(y),true);
     case 'backThread':return dayThread?show('datePage'):recentOrigin?home():fromList?list():show(readingPanel);
-    case 'send':{const [start,end]=offsets;await api('/notes',{entry:record.id,start,end,body:$('reply').value});replyDrafts.delete(replyKey());$('reply').value='';$('reply').style.height='auto';notes=(await api('/entries/'+record.id)).notes;messages();if(!dayThread)updateMarks();return}
+    case 'send':return saveAction('thread','replyStatus',async progress=>{
+      const [start,end]=offsets,key=replyKey(),body=$('reply').value.trim();
+      if(!body)throw Error('先写点内容再发送');
+      const cached=storedReply(key),meta=cached.body.trim()===body&&cached.attempt?cached.attempt:attempt();
+      storeReply(key,{body:$('reply').value,attempt:meta});
+      const result=await api('/notes',{entry:record.id,start,end,body,...meta},progress);
+      replyDrafts.delete(key);try{localStorage.removeItem('reply-'+key)}catch{}
+      $('reply').value='';$('reply').style.height='auto';
+      if(result.note&&!notes.some(n=>n.id===result.note.id))notes.push(result.note);
+      if(!result.note){try{notes=(await api('/entries/'+record.id)).notes}catch{}}
+      messages();if(!dayThread){const scroll=$('reader').querySelector('.scroll'),top=scroll.scrollTop;updateMarks();scroll.scrollTop=top}
+      const status=$('replyStatus');status.hidden=false;status.dataset.state='success';status.textContent='已发送';
+    });
     case 'add':page('add',header(button('取消','reader'),'补记',button('保存','saveAdd',true))+'<div class="body"><textarea id="addition" maxlength="50000" placeholder="后来想补充的事…"></textarea></div>');return;
     case 'saveAdd':await api('/additions',{entry:record.id,body:$('addition').value});return read(record.id);
   }
@@ -372,3 +442,20 @@ function refreshVisibleHome(){if(me && !document.hidden && $('home') && !$('home
 document.addEventListener('visibilitychange',refreshVisibleHome);
 window.addEventListener('focus',refreshVisibleHome);
 setInterval(refreshVisibleHome,30000);
+
+let fullViewport=0;
+function updateViewport(){
+  const viewport=window.visualViewport;
+  if(!viewport||viewport.scale!==1)return;
+  const typing=['INPUT','TEXTAREA'].includes(document.activeElement?.tagName);
+  if(!typing)fullViewport=viewport.height;else fullViewport=Math.max(fullViewport,window.innerHeight);
+  document.documentElement.style.setProperty('--viewport-height',viewport.height+'px');
+  document.documentElement.style.setProperty('--viewport-top',viewport.offsetTop+'px');
+  app.classList.toggle('keyboard-open',typing&&fullViewport-viewport.height>120);
+}
+window.visualViewport?.addEventListener('resize',updateViewport);
+window.visualViewport?.addEventListener('scroll',updateViewport);
+document.addEventListener('focusin',updateViewport);
+document.addEventListener('focusout',()=>setTimeout(updateViewport,0));
+window.addEventListener('orientationchange',()=>{fullViewport=0;setTimeout(updateViewport,150)});
+updateViewport();

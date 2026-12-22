@@ -40,6 +40,10 @@ async function payload(req) {
   }
   try {return JSON.parse(Buffer.concat(chunks).toString()) || {};} catch {fail(400,'内容无效');}
 }
+function requestStamp(data){
+  if(data.stamp!==undefined&&!Number.isFinite(Date.parse(data.stamp)))fail(400,'保存时间无效');
+  return data.stamp||new Date().toISOString();
+}
 function clean(value,max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(400,'内容为空或过长');
   return value.trim();
@@ -94,9 +98,11 @@ const server=http.createServer(async(req,res)=>{
     if(post && route==='/entries'){
       const data=await payload(req),body=clean(data.body,50000),photo=data.photo||null;
       if(photo && (typeof photo!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(photo)))fail(400,'照片格式无效');
-      const stamp=new Date().toISOString();
-      db.exec('BEGIN');
+      const stamp=requestStamp(data);
+      db.exec('BEGIN IMMEDIATE');
       try{
+        const existing=data.clientId?db.prepare('SELECT id FROM entries WHERE author=? AND stamp=? AND body=?').get(who,stamp,body):null;
+        if(existing){db.exec('COMMIT');return json(res,200,{id:existing.id})}
         const result=db.prepare('INSERT INTO entries(author,stamp,body,photo,photo_at) VALUES(?,?,?,?,?)').run(who,stamp,body,photo,Number.isSafeInteger(data.photoAt)?Math.max(0,Math.min(body.length,data.photoAt)):body.length);
         db.prepare("INSERT OR IGNORE INTO settings VALUES('first',?)").run(JSON.stringify({stamp,author:who}));
         db.exec('COMMIT');return json(res,201,{id:Number(result.lastInsertRowid)});
@@ -108,12 +114,19 @@ const server=http.createServer(async(req,res)=>{
       db.prepare('INSERT INTO additions(entry,stamp,body) VALUES(?,?,?)').run(entry,new Date().toISOString(),clean(body,50000));return json(res,201,{});
     }
     if(post && route==='/notes'){
-      const {entry,start,end,body}=await payload(req);
+      const data=await payload(req),{entry,start,end,body}=data;
       if(![entry,start,end].every(Number.isSafeInteger))fail(400,'原文位置无效');
       const row=db.prepare('SELECT body FROM entries WHERE id=?').get(entry);
       if(!row || start<0 || end<=start || end>row.body.length)fail(400,'原文位置无效');
-      db.prepare('INSERT INTO notes(entry,start,end,author,stamp,body) VALUES(?,?,?,?,?,?)').run(entry,start,end,who,new Date().toISOString(),clean(body,4000));
-      return json(res,201,{});
+      const text=clean(body,4000),stamp=requestStamp(data);
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const existing=data.clientId?db.prepare('SELECT * FROM notes WHERE entry=? AND start=? AND end=? AND author=? AND stamp=? AND body=?').get(entry,start,end,who,stamp,text):null;
+        if(existing){db.exec('COMMIT');return json(res,200,{note:existing})}
+        const created=db.prepare('INSERT INTO notes(entry,start,end,author,stamp,body) VALUES(?,?,?,?,?,?)').run(entry,start,end,who,stamp,text);
+        const note=db.prepare('SELECT * FROM notes WHERE id=?').get(created.lastInsertRowid);
+        db.exec('COMMIT');return json(res,201,{note});
+      }catch(error){db.exec('ROLLBACK');throw error}
     }
     fail(404,'页面不存在');
   } catch(err){json(res,err.status||500,{error:err.status?err.message:'保存或读取失败'});}

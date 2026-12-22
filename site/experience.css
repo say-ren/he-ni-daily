@@ -83,3 +83,10 @@ main[data-typeface=mono]{--face:"SFMono-Regular","Consolas","Noto Sans Mono CJK 
 main[data-typeface=system]{--face:system-ui,"Microsoft YaHei",sans-serif}
 .theme-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 #typeface{font-family:var(--face,system-ui)}
+
+.save-feedback{flex-shrink:0;padding:9px 17px;background:var(--soft);color:var(--accent);font-size:calc(var(--size) - 2px);line-height:1.6}
+.save-feedback[hidden]{display:none}.save-feedback button{font-size:inherit;text-decoration:underline;padding:0 8px;min-height:32px}
+.save-feedback[data-state=busy]:before{content:"";display:inline-block;width:10px;height:10px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px;margin-right:7px;animation:saving 1s linear infinite}
+@keyframes saving{to{transform:rotate(360deg)}}main [data-saving=true] button:disabled{opacity:.5;cursor:wait}
+@media(max-width:600px){body{display:block;overflow:hidden}main{position:fixed;top:var(--viewport-top,0px);left:0;height:var(--viewport-height,100dvh);width:100%;margin:0}.keyboard-open .bottom-nav{display:none}.keyboard-open footer{padding-bottom:7px}.keyboard-open#app #thread{top:12px}#thread .quote{max-height:min(16dvh,90px)}}
+@media(prefers-reduced-motion:reduce){.save-feedback[data-state=busy]:before{animation:none}}
