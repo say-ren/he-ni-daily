@@ -17,6 +17,7 @@ create policy write_entries on public.entries for insert to authenticated with c
  (audio_path is null or split_part(audio_path,'/',1)=auth.uid()::text)
 );
 alter table public.notes drop constraint if exists notes_end_check;
+alter table public.notes drop constraint if exists notes_check;
 alter table public.notes add constraint notes_end_check check("end">=start);
 create or replace function public.validate_note_range() returns trigger language plpgsql
 set search_path='' as $$
