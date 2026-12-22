@@ -36,14 +36,13 @@ function settings(){
   requestVersion++;
   const pref=appearance();
   page('settings',header('','设置','<small class="account-name">'+nameOf(me)+'</small>')+
-    '<div class="scroll settings-body"><h2>按自己的习惯</h2>'+
+    '<div class="scroll settings-body"><h2>设置</h2>'+
     '<div class="settings-group"><h3>外观</h3><label for="theme">页面颜色</label><div class="theme-options" id="theme" role="group" aria-label="页面颜色">'+
     [['green','浅绿'],['sand','米色'],['blue','浅蓝']].map(([v,label])=>'<button data-theme="'+v+'" aria-pressed="'+((pref.theme||'green')===v)+'">'+label+'</button>').join('')+
     '</div><label for="textSize">字号</label><select id="textSize">'+[[14,'较小'],[15,'适中'],[16,'标准'],[17,'较大']].map(([v,label])=>'<option value="'+v+'" '+((pref.size||15)===v?'selected':'')+'>'+label+'</option>').join('')+
     '</select><small>颜色和字号只影响当前账户在这台设备上的显示。</small></div>'+
-    '<div class="settings-group"><h3>导出与备份</h3><button class="setting-action" data-action="exportPdf">导出 PDF <span>查看图文日记与对话 ›</span></button><button class="setting-action" data-action="export">数据备份 <span>保存可恢复的完整数据 ›</span></button></div>'+
-    '<div class="settings-group"><h3>个人便签</h3><textarea id="personalMemo" rows="4" placeholder="记下想留给自己的事…" aria-label="个人便签"></textarea><small id="memoStatus" role="status">仅保存在这台设备，另一账户不会看到。</small></div>'+
-    '<button class="setting-action" data-action="logout">退出 '+nameOf(me)+'</button></div>');
+    '<div class="settings-group"><h3>导出</h3><button class="setting-action" data-action="exportPdf">导出 PDF <span>下载图文日记册 ›</span></button><button class="setting-action" data-action="export">恢复备份 <span>下载原始数据，供日后迁移或恢复 ›</span></button></div>'+
+    '<p id="exportStatus" class="export-status" role="status"></p><div class="settings-group account-group"><h3>账户</h3><div class="current-account">当前登录 <b>'+nameOf(me)+'</b></div><button class="setting-action" data-action="logout">退出登录 <span>›</span></button></div></div>');
   function savePref(){
     try{localStorage.setItem('appearance-'+me,JSON.stringify(pref));applyAppearance()}catch{notify('外观设置保存失败')}
   }
@@ -51,8 +50,6 @@ function settings(){
     pref.theme=b.dataset.theme;savePref();for(const option of $('settings').querySelectorAll('[data-theme]'))option.setAttribute('aria-pressed',String(option===b))
   };
   $('textSize').onchange=()=>{pref.size=Number($('textSize').value);savePref()};
-  try{$('personalMemo').value=localStorage.getItem('memo-'+me)||''}catch{}
-  $('personalMemo').oninput=()=>{try{localStorage.setItem('memo-'+me,$('personalMemo').value);$('memoStatus').textContent='已保存到这台设备，仅自己可见。'}catch{$('memoStatus').textContent='保存失败，请复制文字自行保存。'}};
 }
 
 function login(){
@@ -230,56 +227,105 @@ function thread(a,b,listOrigin,inDay=false){dayThread=inDay;offsets=[a,b];fromLi
 }
 function messages(){const [a,b]=offsets;const conversation=notes.filter(n=>n.start===a&&n.end===b);$('reply').placeholder=conversation.length?'接着回复…':'写下第一句批注…';$('msgs').innerHTML=conversation.map(n=>'<div class="msg '+(n.author===me?'mine':'theirs')+'"><small>'+nameOf(n.author)+' · '+shortDate(n.stamp)+' '+clock(n.stamp)+'</small><div class="message-text">'+esc(n.body)+'</div></div>').join('');$('msgs').scrollTop=$('msgs').scrollHeight}
 
-// 导出为独立排版文档，照片嵌入文档，打印时生成 PDF。
-function diaryDocument(data){
-  const escapeText=esc;
-  const person=id=>id==='A'?'练习':'茜茜';
-  const stamp=value=>new Date(value).toLocaleString('zh-CN',{year:'numeric',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
-  const entries=data.entries.slice().sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id);
-  const paragraphs=text=>'<div class="prose">'+escapeText(text)+'</div>';
-  let lastDay='';
-  const pages=entries.map(entry=>{
-    const date=day(entry.stamp),heading=date===lastDay?'':'<h2>'+escapeText(date)+'</h2>';lastDay=date;
-    let body=paragraphs(entry.body);
+// 在当前浏览器直接构造 PDF，图文绘入高清页面后打包下载。
+let pdfLibraryPromise,exportingPdf=false;
+function loadPdfLibrary(){
+  if(window.PDFLib)return Promise.resolve(window.PDFLib);
+  if(!pdfLibraryPromise)pdfLibraryPromise=new Promise((resolve,reject)=>{
+    const script=document.createElement('script');script.src='vendor/pdf-lib.min.js';
+    script.onload=()=>window.PDFLib?resolve(window.PDFLib):reject(Error('PDF组件加载失败'));
+    script.onerror=()=>reject(Error('PDF组件加载失败，请重试'));document.head.append(script);
+  }).catch(error=>{pdfLibraryPromise=null;throw error});
+  return pdfLibraryPromise;
+}
+function downloadFile(blob,filename){
+  const url=URL.createObjectURL(blob),link=document.createElement('a');
+  link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+async function makeDiaryPdf(data,progress=()=>{}){
+  const {PDFDocument}=await loadPdfLibrary(),pdf=await PDFDocument.create();
+  pdf.setTitle('和你 · 日记册');pdf.setAuthor('练习与茜茜');
+  const W=794,H=1123,M=60,bottom=H-64,width=W-2*M;
+  const canvas=document.createElement('canvas');canvas.width=W*2;canvas.height=H*2;
+  const g=canvas.getContext('2d');g.scale(2,2);
+  let y=0,pageNumber=1;
+  function font(size,bold=false){g.font=(bold?'600 ':'')+size+'px system-ui,"Microsoft YaHei",sans-serif'}
+  function begin(){
+    g.fillStyle='#fff';g.fillRect(0,0,W,H);g.fillStyle='#5b705c';font(12);
+    g.fillText('和你 · 练习与茜茜',M,35);y=78;
+  }
+  async function flush(){
+    font(12);g.fillStyle='#788577';g.fillText(String(pageNumber),W/2,H-30);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.94));
+    if(!blob)throw Error('PDF页面生成失败');
+    const image=await pdf.embedJpg(await blob.arrayBuffer());
+    const page=pdf.addPage([595.28,841.89]);page.drawImage(image,{x:0,y:0,width:595.28,height:841.89});
+    pageNumber++;await new Promise(r=>setTimeout(r,0));
+  }
+  async function need(height){if(y+height>bottom){await flush();begin()}}
+  function wrap(text,size,indent=0){
+    font(size);const lines=[];for(const paragraph of String(text).split('\n')){
+      let line='';for(const char of Array.from(paragraph)){
+        if(line&&g.measureText(line+char).width>width-indent){lines.push(line);line=char}else line+=char;
+      }lines.push(line)
+    }return lines;
+  }
+  async function text(value,{size=18,bold=false,color='#27392e',indent=0}={}){
+    const lines=wrap(value,size,indent),height=size*1.8;
+    for(const line of lines){await need(height);font(size,bold);g.fillStyle=color;g.fillText(line,M+indent,y+size);y+=height}
+  }
+  async function picture(src){
+    if(!/^data:image\/(?:jpeg|png|webp|gif|svg\+xml);base64,/.test(src))throw Error('照片格式无法导出');
+    const image=new Image();image.src=src;await image.decode();
+    const scale=Math.min(width/image.naturalWidth,400/image.naturalHeight);
+    const w=image.naturalWidth*scale,h=image.naturalHeight*scale;
+    await need(h+24);g.drawImage(image,M+(width-w)/2,y+10,w,h);y+=h+24;
+  }
+  const author=id=>id==='A'?'练习':'茜茜';
+  const ordered=data.entries.slice().sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id);
+  begin();await text('和你',{size:34,bold:true});await text('练习与茜茜的日记',{size:16,color:'#667566'});y+=14;
+  if(ordered.length)await text(day(ordered[0].stamp)+' — '+day(ordered.at(-1).stamp),{size:14,color:'#667566'});
+  let previousDay='';
+  for(let i=0;i<ordered.length;i++){
+    const entry=ordered[i];progress('正在整理 '+(i+1)+' / '+ordered.length+' 篇…');
+    const date=day(entry.stamp);await need(125);
+    if(date!==previousDay){y+=22;await text(date,{size:22,bold:true});previousDay=date}
+    y+=8;await text(clock(entry.stamp)+' · '+author(entry.author),{size:14,color:'#667566'});y+=6;
     if(entry.photo){
-      if(!/^data:image\/(?:jpeg|png|webp|gif|svg\+xml);base64,/.test(entry.photo))throw Error('照片格式无法导出');
-      const pos=Math.max(0,Math.min(entry.body.length,entry.photo_at??entry.body.length));
-      body=paragraphs(entry.body.slice(0,pos))+'<figure><img alt="日记照片" src="'+escapeText(entry.photo)+'"></figure>'+paragraphs(entry.body.slice(pos));
+      const position=Math.max(0,Math.min(entry.body.length,entry.photo_at??entry.body.length));
+      const before=entry.body.slice(0,position),after=entry.body.slice(position);
+      if(before.trim())await text(before);await picture(entry.photo);if(after.trim())await text(after);
+    }else await text(entry.body);
+    for(const add of data.additions.filter(n=>n.entry===entry.id).sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id)){
+      y+=12;await text('补记 · '+day(add.stamp)+' '+clock(add.stamp),{size:13,color:'#667566'});await text(add.body);
     }
     const groups=new Map();
-    for(const note of data.notes.filter(n=>n.entry===entry.id)){
-      const key=note.start+':'+note.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(note);
+    for(const n of data.notes.filter(n=>n.entry===entry.id)){const key=n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
+    if(groups.size){y+=18;await need(80);await text('批注与对话',{size:15,bold:true,color:'#49634c'})}
+    for(const notes of [...groups.values()].sort((a,b)=>a[0].start-b[0].start)){
+      y+=8;await text('原句：'+entry.body.slice(notes[0].start,notes[0].end),{size:15,color:'#526d54',indent:12});
+      for(const n of notes.sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id)){
+        await need(70);await text(author(n.author)+' · '+day(n.stamp)+' '+clock(n.stamp),{size:12,color:'#758071',indent:12});
+        await text(n.body,{size:15,indent:12});y+=7;
+      }
     }
-    const conversations=[...groups.values()].sort((a,b)=>a[0].start-b[0].start).map(notes=>{
-      notes.sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id);
-      return '<div class="conversation"><blockquote>'+escapeText(entry.body.slice(notes[0].start,notes[0].end))+'</blockquote>'+
-        notes.map(n=>'<div class="reply"><small>'+person(n.author)+' · '+escapeText(stamp(n.stamp))+'</small>'+paragraphs(n.body)+'</div>').join('')+'</div>';
-    }).join('');
-    const additions=data.additions.filter(n=>n.entry===entry.id).sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id)
-      .map(n=>'<div class="addition"><small>补记 · '+escapeText(stamp(n.stamp))+'</small>'+paragraphs(n.body)+'</div>').join('');
-    return heading+'<article><div class="entry-meta">'+escapeText(clock(entry.stamp))+' · '+person(entry.author)+'</div>'+body+additions+(conversations?'<h3>批注与对话</h3>'+conversations:'')+'</article>';
-  }).join('');
-  const range=entries.length?day(entries[0].stamp)+' — '+day(entries.at(-1).stamp):'';
-  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>和你 · 日记册</title><style>'+
-    '*{box-sizing:border-box}body{margin:0;color:#27392e;background:#eaece5;font:16px/1.8 system-ui,"Microsoft YaHei",sans-serif}main{max-width:800px;margin:28px auto;background:#fffef9;padding:48px 56px}h1{font-size:40px;letter-spacing:.08em;margin:0}h2{font-size:21px;margin:40px 0 16px;border-bottom:1px solid #cfd8cc;padding-bottom:8px}h3{font-size:14px;color:#58705d;margin:24px 0 8px}.cover{padding:20px 0 32px;border-bottom:1px solid #cfd8cc}.cover p{margin:4px 0;color:#657464}.cover small,small,.entry-meta{color:#667366;font-size:12px}.entry-meta{font-size:14px;margin-bottom:12px}article{margin:20px 0 32px;padding-bottom:24px;border-bottom:1px solid #e3e7df}.prose{white-space:pre-wrap;overflow-wrap:anywhere;orphans:3;widows:3}figure{margin:18px 0;text-align:center;break-inside:avoid}img{max-width:100%;height:auto;max-height:110mm;object-fit:contain;border-radius:8px}.conversation{border-left:2px solid #b7c9b0;padding-left:16px;margin:14px 0 24px}blockquote{margin:0 0 12px;color:#47614a;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}.reply{margin:10px 0;break-inside:avoid}.reply .prose{font-size:14px}.addition{margin-top:20px;padding-top:10px;border-top:1px dashed #d1d9cc}.tools{position:sticky;top:0;background:#fff;padding:12px 18px;display:flex;align-items:center;gap:14px;box-shadow:0 1px 8px #0001;font-size:13px}.tools button{padding:10px 16px;background:#365b45;color:white;border:0;border-radius:8px;font:inherit;cursor:pointer}.tools button:disabled{opacity:.5}@media(max-width:600px){main{margin:0;padding:26px 22px}.tools{flex-wrap:wrap}}@page{size:A4;margin:18mm 17mm}@media print{body{background:white;color:#233328}main{margin:0;padding:0;max-width:none;background:white}.tools{display:none}h2,h3,.entry-meta{break-after:avoid}article{border:0}a{color:inherit}}'+
-    '</style><div class="tools"><button id="print" disabled>打印 / 保存为 PDF</button><span id="status">正在准备照片…</span></div><main><div class="cover"><h1>和你</h1><p>练习与茜茜的日记</p><p>'+escapeText(range)+'</p><small>从 2026 年 11 月 21 日开始</small></div>'+ (pages||'<p>还没有日记。</p>')+'</main></html>';
+    y+=18;await need(12);g.strokeStyle='#d9e1d5';g.beginPath();g.moveTo(M,y);g.lineTo(W-M,y);g.stroke();y+=15;
+  }
+  await flush();return new Blob([await pdf.save()],{type:'application/pdf'});
 }
 async function exportPdf(){
-  const preview=window.open('about:blank','_blank');
-  if(!preview)throw Error('请允许弹出窗口后重新导出');
-  preview.document.body.textContent='正在准备日记、照片和批注，请稍候…';
+  if(exportingPdf)return;
+  exportingPdf=true;
+  const progress=value=>{if($('exportStatus'))$('exportStatus').textContent=value};
+  progress('正在读取日记与照片…');
   try{
-    const data=await api('/export');
-    preview.document.open();preview.document.write(diaryDocument(data));preview.document.close();
-    const images=[...preview.document.images];
-    const results=await Promise.allSettled(images.map(image=>image.decode()));
-    if(results.some(r=>r.status==='rejected'))throw Error('部分照片加载失败，请关闭此页后重新导出');
-    preview.document.querySelector('#status').textContent='在打印窗口中选择“保存为 PDF”。';
-    const print=preview.document.querySelector('#print');print.disabled=false;print.onclick=()=>preview.print();
-    preview.focus();
-  }catch(error){if(!preview.closed){const p=preview.document.createElement('p');p.textContent='导出失败：'+error.message;preview.document.body.append(p)}throw error}
+    const data=await api('/export'),blob=await makeDiaryPdf(data,progress);
+    downloadFile(blob,'和你-日记册-'+new Date().toLocaleDateString('sv-SE')+'.pdf');
+    progress('PDF 已生成，请在浏览器下载中查看。');notify('PDF 已生成');
+  }catch(error){progress('导出失败，可重试。');throw error}
+  finally{exportingPdf=false}
 }
-
 async function act(action){
   const [key,x,y,z]=action.split(':');
   switch(key){

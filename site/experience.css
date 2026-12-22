@@ -63,3 +63,13 @@ main .intro,main small,#home .latest-head small,#home .date-link small{color:var
 @media(max-height:520px){#compose .bottom-nav{display:none}}
 
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}#home header b{font-size:calc(var(--size) + 3px)}
+
+.settings-body{padding:16px 20px 28px}.settings-body>h2{display:none}
+.settings-group{padding:16px 0;margin:0;border-bottom:1px solid var(--line)}
+.settings-group h3{font-size:calc(var(--size) - 2px);font-weight:500;color:var(--muted);margin:0 0 12px}
+.settings-group .setting-action{border:0;padding:12px 0;display:block;font-weight:550}
+.settings-group .setting-action span{display:block;font-weight:400;margin-top:3px}
+.settings-group .setting-action+.setting-action{border-top:1px solid var(--line)}
+.settings-group.account-group{border:0}.current-account{display:flex;justify-content:space-between;align-items:center;font-size:var(--size);padding:5px 0 12px}
+.current-account b{font-weight:550}.account-group .setting-action{display:flex}
+.export-status{font-size:calc(var(--size) - 2px);color:var(--accent);margin:0}.export-status:not(:empty){padding:12px 0}
