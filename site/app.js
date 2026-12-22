@@ -75,7 +75,7 @@ function relationshipDay(stamp){
 }
 async function home(background=false){
   if(!background&&activeCompose&&!activeCompose.panel.hidden)await activeCompose.persist().catch(()=>{});
-  const version=++requestVersion,feed=await api('/entries');if(version!==requestVersion)return;
+  const version=background?requestVersion:++requestVersion,feed=await api('/entries');if(version!==requestVersion)return;
   const snapshot=JSON.stringify(feed);
   if(background && (!$('home') || $('home').hidden || snapshot===homeSnapshot))return;
   homeSnapshot=snapshot;
