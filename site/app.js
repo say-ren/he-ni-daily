@@ -14,10 +14,47 @@ async function api(path,data){
   if(!response.ok){if(response.status===401&&path!=='/login')login();throw new Error(result.error)}
   return result;
 }
-function show(id){for(const id of ['reader','datePage'])if($(id))$(id).inert=false;for(const panel of app.children)panel.hidden=panel.id!==id;$(id).classList.remove('enter');void $(id).offsetWidth;$(id).classList.add('enter')}
-function page(id,html){let panel=$(id);if(!panel){panel=document.createElement('section');panel.id=id;app.append(panel)}panel.innerHTML=html;show(id)}
+function show(id){applyAppearance();for(const id of ['reader','datePage'])if($(id))$(id).inert=false;for(const panel of app.children)panel.hidden=panel.id!==id;$(id).classList.remove('enter');void $(id).offsetWidth;$(id).classList.add('enter')}
+function page(id,html){let panel=$(id);if(!panel){panel=document.createElement('section');panel.id=id;app.append(panel)}panel.innerHTML=html+(me&&['home','datePage','reader','compose','settings'].includes(id)?bottomNav(id):'');show(id)}
 const button=(label,action,primary=false)=>'<button data-action="'+action+'" class="'+(primary?'primary':'')+'">'+label+'</button>';
 const header=(left,title,right='')=>'<header>'+left+'<b>'+title+'</b>'+right+'</header>';
+function bottomNav(id){
+  const selected=id==='settings'?'settings':id==='compose'?'compose':'home';
+  return '<nav class="bottom-nav" aria-label="主要导航">'+
+    [['home','▤','日记'],['compose','＋','写'],['settings','⚙','设置']].map(([action,icon,label])=>
+      '<button data-action="'+action+'" '+(selected===action?'aria-current="page"':'')+'><span aria-hidden="true">'+icon+'</span>'+label+'</button>').join('')+'</nav>';
+}
+function appearance(){
+  try{return JSON.parse(localStorage.getItem('appearance-'+me))||{}}catch{return {}}
+}
+function applyAppearance(){
+  const pref=me?appearance():{};
+  app.dataset.theme=['green','sand','blue'].includes(pref.theme)?pref.theme:'green';
+  app.style.setProperty('--size',([14,15,16,17].includes(pref.size)?pref.size:15)+'px');
+}
+function settings(){
+  requestVersion++;
+  const pref=appearance();
+  page('settings',header('','设置','<small class="account-name">'+nameOf(me)+'</small>')+
+    '<div class="scroll settings-body"><h2>按自己的习惯</h2>'+
+    '<div class="settings-group"><h3>外观</h3><label for="theme">页面颜色</label><div class="theme-options" id="theme" role="group" aria-label="页面颜色">'+
+    [['green','浅绿'],['sand','米色'],['blue','浅蓝']].map(([v,label])=>'<button data-theme="'+v+'" aria-pressed="'+((pref.theme||'green')===v)+'">'+label+'</button>').join('')+
+    '</div><label for="textSize">字号</label><select id="textSize">'+[[14,'较小'],[15,'适中'],[16,'标准'],[17,'较大']].map(([v,label])=>'<option value="'+v+'" '+((pref.size||15)===v?'selected':'')+'>'+label+'</option>').join('')+
+    '</select><small>颜色和字号只影响当前账户在这台设备上的显示。</small></div>'+
+    '<div class="settings-group"><h3>导出与备份</h3><button class="setting-action" data-action="exportPdf">导出 PDF <span>查看图文日记与对话 ›</span></button><button class="setting-action" data-action="export">数据备份 <span>保存可恢复的完整数据 ›</span></button></div>'+
+    '<div class="settings-group"><h3>个人便签</h3><textarea id="personalMemo" rows="4" placeholder="记下想留给自己的事…" aria-label="个人便签"></textarea><small id="memoStatus" role="status">仅保存在这台设备，另一账户不会看到。</small></div>'+
+    '<button class="setting-action" data-action="logout">退出 '+nameOf(me)+'</button></div>');
+  function savePref(){
+    try{localStorage.setItem('appearance-'+me,JSON.stringify(pref));applyAppearance()}catch{notify('外观设置保存失败')}
+  }
+  for(const b of $('settings').querySelectorAll('[data-theme]'))b.onclick=()=>{
+    pref.theme=b.dataset.theme;savePref();for(const option of $('settings').querySelectorAll('[data-theme]'))option.setAttribute('aria-pressed',String(option===b))
+  };
+  $('textSize').onchange=()=>{pref.size=Number($('textSize').value);savePref()};
+  try{$('personalMemo').value=localStorage.getItem('memo-'+me)||''}catch{}
+  $('personalMemo').oninput=()=>{try{localStorage.setItem('memo-'+me,$('personalMemo').value);$('memoStatus').textContent='已保存到这台设备，仅自己可见。'}catch{$('memoStatus').textContent='保存失败，请复制文字自行保存。'}};
+}
+
 function login(){
   requestVersion++;me=null;record=null;notes=[];picture='';app.replaceChildren();
   page('login','<form class="login"><h1>和你</h1><p>登录你们的私人日记</p><label>账户<select id="account"><option>练习</option><option>茜茜</option></select></label><label>密码<input id="password" type="password" required autocomplete="current-password"></label><button class="primary">登录</button></form>');
@@ -64,7 +101,7 @@ async function home(background=false){
   const latest=partner?'<button class="latest-entry" data-action="read:'+partner.id+'"><span class="latest-head"><b>'+nameOf(partner.author)+'最近写的'+'</b><small>'+shortDate(partner.stamp)+' · '+clock(partner.stamp)+'</small></span><span class="excerpt">'+esc(partner.preview)+'</span></button>':'';
   const recentRows=feed.recent.map(r=>'<button class="reply-line" data-action="recent:'+r.entry+':'+r.start+':'+r.end+'"><span class="reply-body">'+nameOf(me==='A'?'B':'A')+'：'+esc(r.body)+'</span><span class="reply-source">原句 · '+esc(r.quote)+'</span></button>');
   const recent=recentRows.length?'<div class="reply-area"><div class="reply-head"><b>最近回复</b>'+(recentRows.length>1?'<button data-action="moreReplies" aria-expanded="false">更多 ›</button>':'')+'</div>'+recentRows[0]+'<div id="moreReplies" hidden>'+recentRows.slice(1).join('')+'</div></div>':'';
-  page('home',header('','和你','<details><summary aria-label="账户菜单">'+nameOf(me)+'</summary><aside>'+button('导出 PDF','exportPdf')+button('数据备份','export')+button('退出','logout')+'</aside></details>'+button(hasDraft()?'继续写':'＋ 写','compose',true))+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+'</div>');
+  page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+'</div>');
   const sc=$('home').querySelector('.scroll');
   sc.scrollTop=top;
 }
@@ -90,6 +127,7 @@ async function openDate(id){
 }
 const draftKey=()=>'journal-draft-'+me;
 function compose(){
+  requestVersion++;
   const key=draftKey(),legacy=sessionStorage.getItem(key)||'';
   let draft={before:legacy,after:'',photo:''};
   try{Object.assign(draft,JSON.parse(localStorage.getItem(key+'-v2')||'{}'))}catch{}
@@ -246,6 +284,7 @@ async function act(action){
   const [key,x,y,z]=action.split(':');
   switch(key){
     case 'moreReplies':{const box=$('moreReplies'),toggle=$('home').querySelector('[data-action=moreReplies]');box.hidden=!box.hidden;toggle.textContent=box.hidden?'更多 ›':'收起';toggle.setAttribute('aria-expanded',String(!box.hidden));return}
+    case 'settings':return settings();
     case 'home':return home();
     case 'exportPdf':return exportPdf();
     case 'export':{
