@@ -17,8 +17,12 @@ window.cloudApi = (() => {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const error = new Error(response.status === 401 ? '请重新登录' : (result.msg || result.message || result.error_description || '云端请求失败'));
-      error.status = response.status;
+      const code=result.error_code||result.code;
+      const invalid=['session_not_found','session_expired','refresh_token_not_found','refresh_token_already_used','bad_jwt'].includes(code)||response.status===401;
+      if(invalid)save(null);
+      const message=invalid?'登录状态已失效，请重新登录':code==='invalid_credentials'?'账户或密码不正确':(result.msg||result.message||result.error_description||'云端请求失败');
+      const error=new Error(message);
+      error.status=invalid?401:response.status;
       throw error;
     }
     return result;
@@ -63,10 +67,11 @@ window.cloudApi = (() => {
       }, null));
       return {};
     }
-    await authorize();
-    if (path === '/logout') {
-      await request('/auth/v1/logout', { method: 'POST' }); save(null); return {};
+    if(path==='/logout'){
+      try{if(session)await request('/auth/v1/logout?scope=local',{method:'POST'})}catch{}
+      save(null);return {};
     }
+    await authorize();
     if (path === '/entries' && !data) {
       const [entries, membership, replies] = await Promise.all([
         table('entries', 'select=id,author,stamp,body&order=stamp.desc,id.desc'),

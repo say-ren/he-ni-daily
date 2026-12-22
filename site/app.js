@@ -8,7 +8,7 @@ let me,record,notes,offsets,fromList,requestVersion=0,picture='',noticeTimer;
 const nameOf=id=>id==='A'?'练习':'茜茜';
 function notify(text){$('notice').textContent=text;$('notice').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('notice').hidden=true,3500)}
 async function api(path,data){
-  if(window.cloudApi){try{return await window.cloudApi(path,data)}catch(error){if(error.status===401&&path!=='/login')login();throw error}}
+  if(window.cloudApi){try{return await window.cloudApi(path,data)}catch(error){if(error.status===401&&path!=='/login')login(error.message);throw error}}
   const response=await fetch(path,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
   const result=await response.json();
   if(!response.ok){if(response.status===401&&path!=='/login')login();throw new Error(result.error)}
@@ -29,8 +29,9 @@ function appearance(){
 }
 function applyAppearance(){
   const pref=me?appearance():{};
-  app.dataset.theme=['green','sand','blue'].includes(pref.theme)?pref.theme:'green';
-  app.style.setProperty('--size',([14,15,16,17].includes(pref.size)?pref.size:15)+'px');
+  app.dataset.theme=['green','sand','blue','rose','violet','gray'].includes(pref.theme)?pref.theme:'green';
+  app.dataset.typeface=['system','serif','mono'].includes(pref.typeface)?pref.typeface:'system';
+  app.style.setProperty('--size',([14,15,16,17,18,20].includes(pref.size)?pref.size:15)+'px');
 }
 function settings(){
   requestVersion++;
@@ -38,9 +39,9 @@ function settings(){
   page('settings',header('','设置','<small class="account-name">'+nameOf(me)+'</small>')+
     '<div class="scroll settings-body"><h2>设置</h2>'+
     '<div class="settings-group"><h3>外观</h3><label for="theme">页面颜色</label><div class="theme-options" id="theme" role="group" aria-label="页面颜色">'+
-    [['green','浅绿'],['sand','米色'],['blue','浅蓝']].map(([v,label])=>'<button data-theme="'+v+'" aria-pressed="'+((pref.theme||'green')===v)+'">'+label+'</button>').join('')+
-    '</div><label for="textSize">字号</label><select id="textSize">'+[[14,'较小'],[15,'适中'],[16,'标准'],[17,'较大']].map(([v,label])=>'<option value="'+v+'" '+((pref.size||15)===v?'selected':'')+'>'+label+'</option>').join('')+
-    '</select><small>颜色和字号只影响当前账户在这台设备上的显示。</small></div>'+
+    [['green','浅绿'],['sand','米色'],['blue','浅蓝'],['rose','浅粉'],['violet','淡紫'],['gray','雾灰']].map(([v,label])=>'<button data-theme="'+v+'" aria-pressed="'+((pref.theme||'green')===v)+'">'+label+'</button>').join('')+
+    '</div><label for="textSize">字号</label><select id="textSize">'+[[14,'较小'],[15,'适中'],[16,'标准'],[17,'较大'],[18,'大号'],[20,'特大']].map(([v,label])=>'<option value="'+v+'" '+((pref.size||15)===v?'selected':'')+'>'+label+'</option>').join('')+
+    '</select><label for="typeface">字体风格</label><select id="typeface">'+[['system','系统字体'],['serif','宋体风格'],['mono','等宽风格']].map(([v,label])=>'<option value="'+v+'" '+((pref.typeface||'system')===v?'selected':'')+'>'+label+'</option>').join('')+'</select><small>外观只影响当前账户在这台设备上的显示，字体效果随设备支持而异。</small></div>'+
     '<div class="settings-group"><h3>导出</h3><button class="setting-action" data-action="exportPdf">导出 PDF <span>下载图文日记册 ›</span></button><button class="setting-action" data-action="export">恢复备份 <span>下载原始数据，供日后迁移或恢复 ›</span></button></div>'+
     '<p id="exportStatus" class="export-status" role="status"></p><div class="settings-group account-group"><h3>账户</h3><div class="current-account">当前登录 <b>'+nameOf(me)+'</b></div><button class="setting-action" data-action="logout">退出登录 <span>›</span></button></div></div>');
   function savePref(){
@@ -49,12 +50,13 @@ function settings(){
   for(const b of $('settings').querySelectorAll('[data-theme]'))b.onclick=()=>{
     pref.theme=b.dataset.theme;savePref();for(const option of $('settings').querySelectorAll('[data-theme]'))option.setAttribute('aria-pressed',String(option===b))
   };
+  $('typeface').onchange=()=>{pref.typeface=$('typeface').value;savePref()};
   $('textSize').onchange=()=>{pref.size=Number($('textSize').value);savePref()};
 }
 
-function login(){
+function login(message=''){
   requestVersion++;me=null;record=null;notes=[];picture='';app.replaceChildren();
-  page('login','<form class="login"><h1>和你</h1><p>登录你们的私人日记</p><label>账户<select id="account"><option>练习</option><option>茜茜</option></select></label><label>密码<input id="password" type="password" required autocomplete="current-password"></label><button class="primary">登录</button></form>');
+  page('login','<form class="login"><h1>和你</h1><p>登录你们的私人日记</p>'+(message?'<p role="status">'+esc(message)+'</p>':'')+'<label>账户<select id="account"><option>练习</option><option>茜茜</option></select></label><label>密码<input id="password" type="password" required autocomplete="current-password"></label><button class="primary">登录</button></form>');
   app.querySelector('form').onsubmit=async ev=>{ev.preventDefault();try{await api('/login',{id:$('account').value,password:$('password').value});app.replaceChildren();await home()}catch(err){notify(err.message)}};
 }
 let homeSnapshot='',archive=[];
@@ -228,15 +230,10 @@ function thread(a,b,listOrigin,inDay=false){dayThread=inDay;offsets=[a,b];fromLi
 function messages(){const [a,b]=offsets;const conversation=notes.filter(n=>n.start===a&&n.end===b);$('reply').placeholder=conversation.length?'接着回复…':'写下第一句批注…';$('msgs').innerHTML=conversation.map(n=>'<div class="msg '+(n.author===me?'mine':'theirs')+'"><small>'+nameOf(n.author)+' · '+shortDate(n.stamp)+' '+clock(n.stamp)+'</small><div class="message-text">'+esc(n.body)+'</div></div>').join('');$('msgs').scrollTop=$('msgs').scrollHeight}
 
 // 在当前浏览器直接构造 PDF，图文绘入高清页面后打包下载。
-let pdfLibraryPromise,exportingPdf=false;
-function loadPdfLibrary(){
-  if(window.PDFLib)return Promise.resolve(window.PDFLib);
-  if(!pdfLibraryPromise)pdfLibraryPromise=new Promise((resolve,reject)=>{
-    const script=document.createElement('script');script.src='vendor/pdf-lib.min.js';
-    script.onload=()=>window.PDFLib?resolve(window.PDFLib):reject(Error('PDF组件加载失败'));
-    script.onerror=()=>reject(Error('PDF组件加载失败，请重试'));document.head.append(script);
-  }).catch(error=>{pdfLibraryPromise=null;throw error});
-  return pdfLibraryPromise;
+let exportingPdf=false;
+async function loadPdfLibrary(){
+  if(!window.PDFLib)throw Error('导出组件未就绪，请刷新页面后重试');
+  return window.PDFLib;
 }
 function downloadFile(blob,filename){
   const url=URL.createObjectURL(blob),link=document.createElement('a');

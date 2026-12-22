@@ -73,3 +73,13 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}#home header b{font-siz
 .settings-group.account-group{border:0}.current-account{display:flex;justify-content:space-between;align-items:center;font-size:var(--size);padding:5px 0 12px}
 .current-account b{font-weight:550}.account-group .setting-action{display:flex}
 .export-status{font-size:calc(var(--size) - 2px);color:var(--accent);margin:0}.export-status:not(:empty){padding:12px 0}
+
+main[data-theme=rose]{--paper:#fffbfb;--ink:#453034;--muted:#81696d;--accent:#895460;--soft:#f7eaee;--line:#ebdce0}
+main[data-theme=violet]{--paper:#fdfbff;--ink:#383246;--muted:#766b87;--accent:#6a5885;--soft:#f0eaf7;--line:#e2dcec}
+main[data-theme=gray]{--paper:#fbfbfa;--ink:#343635;--muted:#717674;--accent:#505e5a;--soft:#ecefee;--line:#dde2df}
+main{font-family:var(--face,system-ui,"Microsoft YaHei",sans-serif)}
+main[data-typeface=serif]{--face:"Songti SC","Noto Serif CJK SC","SimSun",serif}
+main[data-typeface=mono]{--face:"SFMono-Regular","Consolas","Noto Sans Mono CJK SC",monospace}
+main[data-typeface=system]{--face:system-ui,"Microsoft YaHei",sans-serif}
+.theme-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+#typeface{font-family:var(--face,system-ui)}
