@@ -64,7 +64,7 @@ async function home(background=false){
   const latest=partner?'<button class="latest-entry" data-action="read:'+partner.id+'"><span class="latest-head"><b>'+nameOf(partner.author)+'最近写的'+'</b><small>'+shortDate(partner.stamp)+' · '+clock(partner.stamp)+'</small></span><span class="excerpt">'+esc(partner.preview)+'</span></button>':'';
   const recentRows=feed.recent.map(r=>'<button class="reply-line" data-action="recent:'+r.entry+':'+r.start+':'+r.end+'"><span class="reply-body">'+nameOf(me==='A'?'B':'A')+'：'+esc(r.body)+'</span><span class="reply-source">原句 · '+esc(r.quote)+'</span></button>');
   const recent=recentRows.length?'<div class="reply-area"><div class="reply-head"><b>最近回复</b>'+(recentRows.length>1?'<button data-action="moreReplies" aria-expanded="false">更多 ›</button>':'')+'</div>'+recentRows[0]+'<div id="moreReplies" hidden>'+recentRows.slice(1).join('')+'</div></div>':'';
-  page('home',header('','和你','<details><summary aria-label="账户菜单">'+nameOf(me)+'</summary><aside>'+button('导出','export')+button('退出','logout')+'</aside></details>'+button(hasDraft()?'继续写':'＋ 写','compose',true))+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+'</div>');
+  page('home',header('','和你','<details><summary aria-label="账户菜单">'+nameOf(me)+'</summary><aside>'+button('导出 PDF','exportPdf')+button('数据备份','export')+button('退出','logout')+'</aside></details>'+button(hasDraft()?'继续写':'＋ 写','compose',true))+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+'</div>');
   const sc=$('home').querySelector('.scroll');
   sc.scrollTop=top;
 }
@@ -191,11 +191,63 @@ function thread(a,b,listOrigin,inDay=false){dayThread=inDay;offsets=[a,b];fromLi
   adjust();messages()
 }
 function messages(){const [a,b]=offsets;const conversation=notes.filter(n=>n.start===a&&n.end===b);$('reply').placeholder=conversation.length?'接着回复…':'写下第一句批注…';$('msgs').innerHTML=conversation.map(n=>'<div class="msg '+(n.author===me?'mine':'theirs')+'"><small>'+nameOf(n.author)+' · '+shortDate(n.stamp)+' '+clock(n.stamp)+'</small><div class="message-text">'+esc(n.body)+'</div></div>').join('');$('msgs').scrollTop=$('msgs').scrollHeight}
+
+// 导出为独立排版文档，照片嵌入文档，打印时生成 PDF。
+function diaryDocument(data){
+  const escapeText=esc;
+  const person=id=>id==='A'?'练习':'茜茜';
+  const stamp=value=>new Date(value).toLocaleString('zh-CN',{year:'numeric',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+  const entries=data.entries.slice().sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id);
+  const paragraphs=text=>'<div class="prose">'+escapeText(text)+'</div>';
+  let lastDay='';
+  const pages=entries.map(entry=>{
+    const date=day(entry.stamp),heading=date===lastDay?'':'<h2>'+escapeText(date)+'</h2>';lastDay=date;
+    let body=paragraphs(entry.body);
+    if(entry.photo){
+      if(!/^data:image\/(?:jpeg|png|webp|gif|svg\+xml);base64,/.test(entry.photo))throw Error('照片格式无法导出');
+      const pos=Math.max(0,Math.min(entry.body.length,entry.photo_at??entry.body.length));
+      body=paragraphs(entry.body.slice(0,pos))+'<figure><img alt="日记照片" src="'+escapeText(entry.photo)+'"></figure>'+paragraphs(entry.body.slice(pos));
+    }
+    const groups=new Map();
+    for(const note of data.notes.filter(n=>n.entry===entry.id)){
+      const key=note.start+':'+note.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(note);
+    }
+    const conversations=[...groups.values()].sort((a,b)=>a[0].start-b[0].start).map(notes=>{
+      notes.sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id);
+      return '<div class="conversation"><blockquote>'+escapeText(entry.body.slice(notes[0].start,notes[0].end))+'</blockquote>'+
+        notes.map(n=>'<div class="reply"><small>'+person(n.author)+' · '+escapeText(stamp(n.stamp))+'</small>'+paragraphs(n.body)+'</div>').join('')+'</div>';
+    }).join('');
+    const additions=data.additions.filter(n=>n.entry===entry.id).sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id)
+      .map(n=>'<div class="addition"><small>补记 · '+escapeText(stamp(n.stamp))+'</small>'+paragraphs(n.body)+'</div>').join('');
+    return heading+'<article><div class="entry-meta">'+escapeText(clock(entry.stamp))+' · '+person(entry.author)+'</div>'+body+additions+(conversations?'<h3>批注与对话</h3>'+conversations:'')+'</article>';
+  }).join('');
+  const range=entries.length?day(entries[0].stamp)+' — '+day(entries.at(-1).stamp):'';
+  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>和你 · 日记册</title><style>'+
+    '*{box-sizing:border-box}body{margin:0;color:#27392e;background:#eaece5;font:16px/1.8 system-ui,"Microsoft YaHei",sans-serif}main{max-width:800px;margin:28px auto;background:#fffef9;padding:48px 56px}h1{font-size:40px;letter-spacing:.08em;margin:0}h2{font-size:21px;margin:40px 0 16px;border-bottom:1px solid #cfd8cc;padding-bottom:8px}h3{font-size:14px;color:#58705d;margin:24px 0 8px}.cover{padding:20px 0 32px;border-bottom:1px solid #cfd8cc}.cover p{margin:4px 0;color:#657464}.cover small,small,.entry-meta{color:#667366;font-size:12px}.entry-meta{font-size:14px;margin-bottom:12px}article{margin:20px 0 32px;padding-bottom:24px;border-bottom:1px solid #e3e7df}.prose{white-space:pre-wrap;overflow-wrap:anywhere;orphans:3;widows:3}figure{margin:18px 0;text-align:center;break-inside:avoid}img{max-width:100%;height:auto;max-height:110mm;object-fit:contain;border-radius:8px}.conversation{border-left:2px solid #b7c9b0;padding-left:16px;margin:14px 0 24px}blockquote{margin:0 0 12px;color:#47614a;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}.reply{margin:10px 0;break-inside:avoid}.reply .prose{font-size:14px}.addition{margin-top:20px;padding-top:10px;border-top:1px dashed #d1d9cc}.tools{position:sticky;top:0;background:#fff;padding:12px 18px;display:flex;align-items:center;gap:14px;box-shadow:0 1px 8px #0001;font-size:13px}.tools button{padding:10px 16px;background:#365b45;color:white;border:0;border-radius:8px;font:inherit;cursor:pointer}.tools button:disabled{opacity:.5}@media(max-width:600px){main{margin:0;padding:26px 22px}.tools{flex-wrap:wrap}}@page{size:A4;margin:18mm 17mm}@media print{body{background:white;color:#233328}main{margin:0;padding:0;max-width:none;background:white}.tools{display:none}h2,h3,.entry-meta{break-after:avoid}article{border:0}a{color:inherit}}'+
+    '</style><div class="tools"><button id="print" disabled>打印 / 保存为 PDF</button><span id="status">正在准备照片…</span></div><main><div class="cover"><h1>和你</h1><p>练习与茜茜的日记</p><p>'+escapeText(range)+'</p><small>从 2026 年 11 月 21 日开始</small></div>'+ (pages||'<p>还没有日记。</p>')+'</main></html>';
+}
+async function exportPdf(){
+  const preview=window.open('about:blank','_blank');
+  if(!preview)throw Error('请允许弹出窗口后重新导出');
+  preview.document.body.textContent='正在准备日记、照片和批注，请稍候…';
+  try{
+    const data=await api('/export');
+    preview.document.open();preview.document.write(diaryDocument(data));preview.document.close();
+    const images=[...preview.document.images];
+    const results=await Promise.allSettled(images.map(image=>image.decode()));
+    if(results.some(r=>r.status==='rejected'))throw Error('部分照片加载失败，请关闭此页后重新导出');
+    preview.document.querySelector('#status').textContent='在打印窗口中选择“保存为 PDF”。';
+    const print=preview.document.querySelector('#print');print.disabled=false;print.onclick=()=>preview.print();
+    preview.focus();
+  }catch(error){if(!preview.closed){const p=preview.document.createElement('p');p.textContent='导出失败：'+error.message;preview.document.body.append(p)}throw error}
+}
+
 async function act(action){
   const [key,x,y,z]=action.split(':');
   switch(key){
     case 'moreReplies':{const box=$('moreReplies'),toggle=$('home').querySelector('[data-action=moreReplies]');box.hidden=!box.hidden;toggle.textContent=box.hidden?'更多 ›':'收起';toggle.setAttribute('aria-expanded',String(!box.hidden));return}
     case 'home':return home();
+    case 'exportPdf':return exportPdf();
     case 'export':{
       if(!window.cloudApi){location.assign('/export');return}
       const result=await api('/export'),url=URL.createObjectURL(new Blob([JSON.stringify(result)],{type:'application/json'}));
