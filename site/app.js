@@ -289,7 +289,7 @@ async function makeDiaryPdf(data,progress=()=>{}){
   let previousDay='';
   for(let i=0;i<ordered.length;i++){
     const entry=ordered[i];progress('正在整理 '+(i+1)+' / '+ordered.length+' 篇…');
-    const date=day(entry.stamp);await need(125);
+    const date=day(entry.stamp);await need(entry.photo&&entry.photo_at===0?550:160);
     if(date!==previousDay){y+=22;await text(date,{size:22,bold:true});previousDay=date}
     y+=8;await text(clock(entry.stamp)+' · '+author(entry.author),{size:14,color:'#667566'});y+=6;
     if(entry.photo){
