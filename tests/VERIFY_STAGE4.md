@@ -57,3 +57,10 @@
 - 浏览器测试使用受控 MediaRecorder 替身与隔离临时 SQLite；**没有实体手机、真实麦克风或真实 Supabase 实测**。
 - `cloud/photo-notes.sql`、`cloud/voice-cleanup.sql` 仍未执行；与本迁移无依赖，但 `cleanup_voices` 策略由本迁移一并创建（同名同义，重复执行结果一致）。
 - PDF 只输出语音时长占位，PDF 本身不能嵌音频；完整备份的 JSON 含每段 base64 音频。
+
+## 6. 发布核对（2026-12-23 19:49 GMT+8）
+
+- 已推送分支 `opt/entry-segments-20261223`（`8f1e73e`），并以 `--no-ff` 合并到 `main`：合并提交 `cfeb035`，`3f703d1..cfeb035` 推送到 `origin/main`。
+- GitHub Actions run `51324881472`（push / main / `cfeb035`）**completed success**；deployment `8789833624` 状态 `success`（`25630173205`）。
+- 线上 <https://say-ren.github.io/he-ni-daily/> 入口资源：`app.bundle.js?v=5b6758c64f`、`data-pdf-lib="vendor/pdf-lib.min.js?v=0f9a5cad07"`；已确认线上 bundle 含内容块编辑/按序渲染代码，线上 `cloud.js` 含 `segmentsReady` 探测与多段上传逻辑。
+- **只读探测**：以授权账户登录后请求 `/rest/v1/entries?select=segments&limit=0` 返回 `400 / 42703 column entries.segments does not exist`，确认 `cloud/entry-segments.sql` 尚未在 Supabase 执行。因此**代码已上线，但云端多段语音功能仍未启用**：`segmentsReady=false`，编辑页退回单段语音，「再录一段」入口隐藏，不会报错。执行迁移并复核后功能才会出现。
