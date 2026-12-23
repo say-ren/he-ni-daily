@@ -148,10 +148,14 @@ async function home(background=false){
     const weekday=stamp.toLocaleDateString('zh-CN',{weekday:'long'});
     const act=activity.get(dateKeyOf(stamp));
     // 右侧信息：人名只出现一次，两项合并为一行；信息块定宽左对齐，各行起点一致。
+    // 每项是不可拆的整体，超宽时只在项间断行，任何字体缩放下都不截断内容。
     const parts=[];
     if(act?.entries)parts.push('写下 '+act.entries+' 篇');
     if(act?.notes)parts.push('留言 '+act.notes+' 条');
-    const summary='<small class="date-activity">'+esc(other)+(parts.length?parts.join(' · '):'什么都没留下')+'</small>';
+    const body=parts.length
+      ?parts.map((p,i)=>'<span>'+(i===0?esc(other):'')+p+'</span>').join('<span class="act-sep"> · </span>')
+      :esc(other)+'什么都没留下';
+    const summary='<small class="date-activity">'+body+'</small>';
     return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span class="date-main">'+weekday+'</span><span class="date-summary">'+summary+'</span><i aria-hidden="true">›</i></button>'
   }).join('');
   const more=dateItems.length>visible.length?'<button class="date-more" data-action="moreDates">加载更早的日期</button>':'';

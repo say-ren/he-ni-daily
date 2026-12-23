@@ -187,6 +187,7 @@ async function verifyBrowser(ctx){
     activity:[...document.querySelectorAll('#home .date-activity')].map(e=>e.textContent),
     summaries:[...document.querySelectorAll('#home .date-summary')].map(s=>({
       texts:[...s.querySelectorAll('.date-activity')].map(e=>e.textContent),
+      clipped:[...s.querySelectorAll('.date-activity')].some(e=>e.scrollWidth>e.clientWidth+1),
       left:Math.round(s.querySelector('.date-activity').getBoundingClientRect().left)})),
     overflow:document.documentElement.scrollWidth-window.innerWidth}`);
   assert.equal(home.latest,false,'首页不得有最近日记卡片');
@@ -203,7 +204,21 @@ async function verifyBrowser(ctx){
   assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习留言 \d+ 条$/.test(s.texts[0])),'没有写下时只显示带名字的留言: '+JSON.stringify(home.summaries));
   assert.ok(home.activity.every(t=>!/^留言/.test(t)),'留言文案必须带对方名字');
   assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习什么都没留下$/.test(s.texts[0])),'两项都没有时显示对方什么都没留下: '+JSON.stringify(home.summaries));
+  assert.ok(home.summaries.every(s=>!s.clipped),'信息块不得截断内容: '+JSON.stringify(home.summaries));
   assert.equal(home.overflow,0,'首页 390px 无横向溢出');
+  // 真机字体放大与 ≤360px 窄屏的鲁棒性：放大 1.3 倍后仍不截断、左端仍对齐。
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+  const scaled=await cdp.eval(`
+    document.querySelectorAll('#home .date-activity').forEach(e=>e.style.fontSize='13px');
+    const rows=[...document.querySelectorAll('#home .date-summary')].map(s=>{const e=s.querySelector('.date-activity');
+      return {left:Math.round(e.getBoundingClientRect().left),clipped:e.scrollWidth>e.clientWidth+1}});
+    const overflow=document.documentElement.scrollWidth-window.innerWidth;
+    document.querySelectorAll('#home .date-activity').forEach(e=>e.style.fontSize='');
+    return {rows,overflow};`);
+  assert.ok(scaled.rows.every(r=>!r.clipped),'360px + 1.3 倍字体下仍不截断: '+JSON.stringify(scaled.rows));
+  assert.equal(new Set(scaled.rows.map(r=>r.left)).size,1,'字体放大后左端仍对齐');
+  assert.equal(scaled.overflow,0,'360px 放大字体无横向溢出');
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
 
   const date=await cdp.eval(`
     document.querySelector('#home [data-action^="date:"]').click();
