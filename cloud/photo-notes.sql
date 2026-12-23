@@ -1,6 +1,9 @@
 begin;
 -- 整张照片回应：notes 增加显式目标类型，避免与纯语音/整条记录的 0/0 混淆。
--- 执行顺序：schema.sql → voice.sql → voice-entry.sql → 本文件（voice-cleanup.sql 与本文件无依赖）。
+-- 执行顺序：schema.sql → voice.sql → voice-entry.sql → 本文件 → entry-segments.sql（最后执行）。
+-- 本文件会覆盖 validate_note_range()；重跑本文件后必须再重跑 entry-segments.sql，
+-- 否则纯多段语音日记的 0/0 回应会失效（两个脚本都幂等，可重复执行）。
+-- voice-cleanup.sql 与本文件无依赖，但应在 entry-segments.sql 之前执行。
 -- 旧数据不改写：target 默认 'text'、photo_at 默认 null，原有正文选区与纯语音 0/0 语义不变。
 -- 回退（在确认没有 target='photo' 的回应后执行）：
 --   begin;

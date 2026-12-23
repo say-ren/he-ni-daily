@@ -8,6 +8,9 @@
 2. `link-accounts.sql`：将两个已有 Supabase Auth 用户对应到 A/B。执行前核对邮箱和用户身份。
 3. `voice.sql`：语音回复与私有语音存储桶。
 4. `voice-entry.sql`：语音日记及纯语音批注。
-5. `entry-segments.sql`：日记内容片段（`entries.segments`），支持一段日记里按顺序插入多条语音与照片；含片段校验、写入策略与 `voices` 桶本人目录的删除策略，可单独执行并在文件头注明回退办法。
+5. `voice-cleanup.sql`、`photo-notes.sql`：语音孤儿清理权限、整张照片回应目标（增量迁移，二者互不依赖，均应在第 6 步之前执行）。
+6. `entry-segments.sql`：**必须最后执行**。日记内容片段（`entries.segments`），支持一段日记里按顺序插入多条语音与照片；含片段校验、写入策略与「仅授权成员可删本人目录中未被任何日记、日记语音片段或批注引用语音」的删除策略。回退用 `entry-segments-rollback.sql`，可直接整份复制执行，文件头给出会阻止回退的空正文记录检查与数据丢失说明。
 
-`voice-cleanup.sql`、`photo-notes.sql` 与 `entry-segments.sql` 互不依赖；`entry-segments.sql` 与 `voice-cleanup.sql` 创建同名同义的 `cleanup_voices` 策略，重复执行结果一致。现有线上项目已执行 1–4；**`entry-segments.sql` 尚未在 Supabase SQL Editor 执行**，执行前代码会自动降级为单段语音。不要在生产库直接重跑 `schema.sql`。修改数据库结构前，先检查现有约束、策略与数据，准备增量迁移并验证两个授权账户及未授权账户的权限。
+执行顺序要点：`entry-segments.sql` 与 `photo-notes.sql` 会先后覆盖同一个 `validate_note_range()`，**若之后重跑 `photo-notes.sql`，必须再重跑 `entry-segments.sql` 以恢复兼容函数**，否则纯多段语音日记的 `0/0` 回应会失效。两个脚本都幂等。`entry-segments.sql` 与 `voice-cleanup.sql` 创建同名同义的 `cleanup_voices` 策略，先 drop 再 create，重复执行结果一致。
+
+现有线上项目已执行 1–4；**`entry-segments.sql` 尚未在 Supabase SQL Editor 执行**，执行前代码会自动降级为单段语音。不要在生产库直接重跑 `schema.sql`。修改数据库结构前，先检查现有约束、策略与数据，准备增量迁移并验证两个授权账户及未授权账户的权限。

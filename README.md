@@ -57,7 +57,8 @@
 | `cloud/link-accounts.sql` | 将已有 Auth 账户绑定 A/B |
 | `cloud/voice.sql`, `cloud/voice-entry.sql` | 语音回复、语音日记迁移 |
 | `cloud/voice-cleanup.sql`, `cloud/photo-notes.sql` | 语音孤儿清理权限、整张照片回应目标（增量迁移，尚未默认执行） |
-| `cloud/entry-segments.sql` | 日记内容片段：`entries.segments`、片段校验、写入/删除权限（可单独执行、可回退；未在 Supabase 执行前云端自动降级为单段语音） |
+| `cloud/entry-segments.sql` | 日记内容片段：`entries.segments`、片段校验、写入/删除权限（应最后执行、可回退；未在 Supabase 执行前云端自动降级为单段语音） |
+| `cloud/entry-segments-rollback.sql` | 片段迁移的完整回退脚本，可直接复制执行；含回退前会阻止回退的空正文记录检查与完整函数恢复 |
 | `.github/workflows/pages.yml` | GitHub Pages 自动发布 |
 | `.private/` | 本地数据库、测试文件、账户资料；被 Git 忽略，严禁上传 |
 
@@ -90,7 +91,7 @@ git diff --check
 
 `entries.segments` 是按创作顺序排列的 JSON 数组，每项 `{kind:'voice'|'photo', position, path?, seconds?}`；`position` 仍是正文的 UTF-16 偏移，与 `photo_at`、`notes.start/end` 同口径。语音的 `path` 指向私有 `voices` 桶内本人目录下的独立对象；照片数据仍在 `photo` 列，`photo_at` 与 photo 片段的 `position` 保持一致。数组顺序即创作顺序，同位置的照片/语音不会错位。旧日记 `segments` 为空，读取时把 `photo`/`audio_path` 折算成兼容片段（旧单段语音在文末），旧行不改写、批注偏移不变。
 
-数据库脚本请按 `schema.sql → voice.sql → voice-entry.sql → entry-segments.sql` 理解；`cloud/entry-segments.sql`（内容片段）、`cloud/voice-cleanup.sql`（语音删除权限）与 `cloud/photo-notes.sql`（照片回应目标）为可单独执行、可回退的增量迁移，**执行前先看文件内说明与回退办法，不要不经检查在生产库重新执行初始建表脚本**。迁移未执行时，`site/cloud.js` 用 `select=segments&limit=0` 探测并降级为单段语音，不会报错或谎称多段功能已启用。
+数据库脚本请按 `schema.sql → voice.sql → voice-entry.sql → voice-cleanup.sql / photo-notes.sql → entry-segments.sql` 理解：**`entry-segments.sql` 必须最后执行**，因为它与 `photo-notes.sql` 会先后覆盖同一个 `validate_note_range()`；之后若重跑 `photo-notes.sql`，需再重跑片段迁移以恢复兼容函数（两者幂等）。三份增量迁移都可单独执行、可回退，**执行前先看文件内说明与回退办法，不要不经检查在生产库重新执行初始建表脚本**。`cleanup_voices` 删除策略在数据库层就限制为「已授权成员 + 本人目录 + 未被任何日记、日记语音片段或批注引用的语音」，不只依赖前端自律；`voice-cleanup.sql` 与 `entry-segments.sql` 创建同名同义策略，重复执行结果一致。迁移未执行时，`site/cloud.js` 用 `select=segments&limit=0` 探测并降级为单段语音，不会报错或谎称多段功能已启用。
 
 批注位置使用 JavaScript 字符串的 UTF-16 偏移，后端也检查上界。调整正文分段、表情处理或选区计算时，必须保证偏移仍与**原始正文**一致。已发表正文不可直接改动，否则旧批注会错位。纯语音记录正文可以为空，此时只允许针对 `0/0` 留下回应。
 
