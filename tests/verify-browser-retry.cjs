@@ -14,6 +14,11 @@ const edge='C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
 let browser,ws;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const waitForExit=proc=>new Promise(resolve=>{
+  if(proc.exitCode!==null||proc.signalCode!==null)return resolve();
+  const timer=setTimeout(resolve,5000);
+  proc.once('exit',()=>{clearTimeout(timer);resolve()});
+});
 const waitFor=async(fn,label,tries=80)=>{for(let i=0;i<tries;i++){const v=await fn();if(v)return v;await sleep(150)}throw Error('超时等待: '+label)};
 
 class CDP{
@@ -149,7 +154,8 @@ class CDP{
 
   console.log('OK: 返回阅读原位('+position.target+'px) / 批注失败重试保留草稿且不重复 / 照片+语音写作失败重试保留草稿并成功入库');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
-  try{ws?.close()}catch{};try{browser?.kill()}catch{};server.kill();await sleep(400);
-  for(let i=0;i<5;i++){try{fs.rmSync(tmp,{recursive:true,force:true});break}catch{await sleep(300)}}
+  try{ws?.close()}catch{};try{browser?.kill()}catch{};server.kill();
+  await Promise.all([browser?waitForExit(browser):Promise.resolve(),waitForExit(server)]);
+  for(let i=0;i<10;i++){try{fs.rmSync(tmp,{recursive:true,force:true});break}catch{await sleep(250)}}
   process.exit(process.exitCode||0);
 });

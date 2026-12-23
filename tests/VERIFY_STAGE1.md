@@ -38,6 +38,12 @@ for f in tests/verify-*.cjs; do echo "=== $f ==="; node "$f" || exit 1; done
 - 长文字多行：`'字\n' × 101`（202 字符、去换行 101 有效字）→ `preview_truncated=true`，`preview` 截前 120 字符，日期页不显示快速回应入口，需进全文。
 - 100 个 emoji：有效字符 100、UTF-16 长度 200 → `preview_truncated=false`，`preview` 为完整正文。
 
+## 清理时序修复与复跑（2026-12-23 16:47 GMT+8）
+
+- 审查者独立复跑时发现：`tests/verify-iteration-v1.cjs` 在 `child.kill()` 后立即删除临时目录，Windows 下本地服务仍未完全释放 SQLite 文件句柄，导致断言全过但进程以临时文件占用错误码退出。
+- 修复：`verify-iteration-v1.cjs`、`verify-mobile-flow.cjs`、`verify-browser-retry.cjs` 统一增加 `waitForExit()`，先等待本地服务与浏览器子进程退出，再对临时目录做带重试的 `fs.rmSync`。
+- 复跑：构建、语法检查、`git diff --check` 后，连续 **3 轮**执行全部 7 个脚本，共 21 次运行全部 `OK`、退出码 0，无临时文件占用报错。
+
 ## 未完成 / 风险
 
 1. **`cloud/voice-cleanup.sql` 尚未在 Supabase 线上执行**：目前只有本地迁移文件，线上 `voices` 桶仍无 `DELETE` 策略，语音孤儿清理尚未生效，不能声称线上清理已验证。需在 Supabase SQL Editor 执行后查 `pg_policies` 确认 `cleanup_voices | DELETE`，再验证匿名与第三账户不可删、两授权账户仅可删自己 UUID 目录；回退为 `drop policy if exists cleanup_voices on storage.objects;`。

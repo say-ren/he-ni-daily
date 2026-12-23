@@ -11,6 +11,11 @@ for(const f of fs.readdirSync(path.join(root,'site'))){
 const port=4199,base='http://127.0.0.1:'+port;
 const child=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const waitForExit=proc=>new Promise(resolve=>{
+  if(proc.exitCode!==null||proc.signalCode!==null)return resolve();
+  const timer=setTimeout(resolve,5000);
+  proc.once('exit',()=>{clearTimeout(timer);resolve()});
+});
 (async()=>{
   for(let i=0;i<40;i++){try{const r=await fetch(base+'/');if(r.ok)break}catch{} await sleep(100)}
   const html=fs.readFileSync(path.join(root,'site','index.html'),'utf8');
@@ -67,4 +72,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(noteVoice.status,200,'批注语音懒加载接口应可用');
   assert.equal((await noteVoice.json()).audio,noteAudio,'应返回对应语音');
   console.log('OK: bundle 版本路由 / 登录 / 短长内容布尔口径与日期页判断 / 批注语音懒加载均通过');
-})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{child.kill();fs.rmSync(tmp,{recursive:true,force:true})});
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
+  child.kill();await waitForExit(child);
+  for(let i=0;i<8;i++){try{fs.rmSync(tmp,{recursive:true,force:true});break}catch{await sleep(200)}}
+});
