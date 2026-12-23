@@ -113,14 +113,10 @@ async function openDate(id){
   const label=day(selected.stamp);
   const items=archive.filter(v=>day(v.stamp)===label).reverse();
   const count=text=>Array.from(text.replace(/[\r\n]/g,'')).length;
-  await Promise.all(items.map(async v=>{
-    if(Array.from(v.preview).length===120 && count(v.preview)<=100){
-      const {entry}=await api('/entries/'+v.id);v.preview=entry.body;
-    }
-  }));
   if(version!==requestVersion)return;
   const entries=items.map(v=>{
-    const quick=count(v.preview)<=100;
+    // 当天列表只用摘要；进入全文或快速回应时再取完整正文。
+    const quick=!(v.preview_truncated===true||v.preview_truncated===1)&&count(v.preview)<=100;
     const response='<button class="quick-reply" data-action="quickReply:'+v.id+'" aria-label="回应这条内容，'+(v.reply_count||0)+' 条回复">'+(v.reply_count?'<span>'+v.reply_count+'</span>':'')+'</button>';
     if(v.audio_seconds)return '<div class="voice-entry '+(quick?'':'long')+'"><button class="voice-entry-author" data-action="dayRead:'+v.id+'" aria-label="查看'+nameOf(v.author)+' '+clock(v.stamp)+'的内容"><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></button><div class="voice-entry-content">'+(v.preview?'<button class="voice-entry-text" data-action="dayRead:'+v.id+'"><span class="'+(quick?'short':'excerpt')+'">'+esc(v.preview)+'</span></button>':'')+'<div class="entry-audio" data-entry="'+v.id+'"></div></div>'+(quick?response:'')+'</div>';
     const row='<button class="entry" data-action="dayRead:'+v.id+'"><span><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></span><span class="feed-copy"><span class="'+(quick?'short':'excerpt')+'">'+esc(v.preview)+'</span></span></button>';
@@ -313,10 +309,11 @@ function messages(){
   $('msgs').innerHTML=conversation.map(n=>'<div class="msg '+(n.author===me?'mine':'theirs')+'"><small>'+nameOf(n.author)+' · '+shortDate(n.stamp)+' '+clock(n.stamp)+'</small>'+
     (dayThread&&(n.start!==0||n.end!==record.body.length)?'<blockquote class="message-quote">'+esc(record.body.slice(n.start,n.end))+'</blockquote>':'')+
     (n.body?'<div class="message-text">'+esc(n.body)+'</div>':'')+
-    (n.audio?'<div class="voice-slot" data-note="'+n.id+'"></div>':'')+'</div>').join('');
+    (n.audio||n.audio_path?'<div class="voice-slot" data-note="'+n.id+'"></div>':'')+'</div>').join('');
   for(const box of $('msgs').querySelectorAll('.voice-slot')){
     const note=conversation.find(n=>n.id===Number(box.dataset.note));
-    box.append(window.voicePlayer.create({src:note.audio,seconds:note.audio_seconds,label:nameOf(note.author)+'的语音'}));
+    box.append(window.voicePlayer.create({src:note.audio,seconds:note.audio_seconds,label:nameOf(note.author)+'的语音',
+      ...(!note.audio&&note.audio_path?{load:async()=>(await api('/note-voice/'+note.id)).audio}:{})}));
   }
   refreshReplyCounts();$('msgs').scrollTop=$('msgs').scrollHeight;
   requestAnimationFrame(()=>{if($('thread')&&!$('thread').hidden)$('msgs').scrollTop=$('msgs').scrollHeight});

@@ -5,9 +5,9 @@ window.cloudApi = (() => {
   const sessionKey = 'journal-auth-' + config.url;
   let session = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
   let refreshing,slot,voiceReady=false,entryVoiceReady=false;
-  const writes=new Map();
+  const writes=new Map(),signedCache=new Map();
   function save(value) {
-    if(session?.user?.id!==value?.user?.id)slot=null;
+    if(session?.user?.id!==value?.user?.id){slot=null;signedCache.clear()}
     session = value;
     if (value) sessionStorage.setItem(sessionKey, JSON.stringify(value));
     else sessionStorage.removeItem(sessionKey);
@@ -57,24 +57,77 @@ window.cloudApi = (() => {
   }
   async function signedUrl(bucket,path) {
     if (!path) return null;
+    const key=bucket+'/'+path,cached=signedCache.get(key);
+    if(cached&&cached.expiry>Date.now())return cached.url;
     const result = await request('/storage/v1/object/sign/'+bucket+'/' + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 86400 })
     });
-    return config.url + '/storage/v1' + result.signedURL;
+    const url=config.url + '/storage/v1' + result.signedURL;
+    // 保守缓存 23 小时，避免临近 24 小时过期时继续返回失效链接。
+    signedCache.set(key,{url,expiry:Date.now()+23*3600*1000});
+    if(signedCache.size>200)signedCache.delete(signedCache.keys().next().value);
+    return url;
   }
   const photoUrl=path=>signedUrl('photos',path);
+  const shortText=body=>Array.from(body.replace(/[\r\n]/g,'')).length<=100;
   async function noteMedia(note){return note.audio_path?{...note,audio:await signedUrl('voices',note.audio_path)}:note}
+  async function safeNoteMedia(note){
+    try{return await noteMedia(note)}
+    catch{return {...note,audio:null}} // 签名失败不影响已保存的批注，播放时再取链接
+  }
+  const duplicateUpload=error=>error?.status===409||String(error?.code)==='409'||error?.code==='Duplicate';
+  async function uploadPhoto(data,progress){
+    if(!data.photo)return {path:null,owned:false};
+    progress('正在上传照片…');
+    const blob=await(await fetch(data.photo)).blob();
+    const path=session.user.id+'/'+(data.clientId||crypto.randomUUID())+'.jpg';
+    try{
+      await request('/storage/v1/object/photos/'+path,{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob});
+      return {path,owned:true};
+    }catch(error){
+      // 409 表示同名文件已由另一个进行中的请求上传，本请求无权清理它。
+      if(data.clientId&&duplicateUpload(error))return {path,owned:false};
+      throw error;
+    }
+  }
   async function uploadVoice(data,progress){
-    if(!data.audio)return {};
+    if(!data.audio)return {fields:{},owned:[]};
     if(!data.audio.startsWith('data:audio/')||!Number.isInteger(data.audio_seconds)||data.audio_seconds<1||data.audio_seconds>120)throw Error('语音格式或时长无效');
     const blob=await(await fetch(data.audio)).blob(),mime=blob.type.split(';')[0];
     const ext={'audio/webm':'webm','audio/mp4':'mp4','audio/ogg':'ogg','audio/wav':'wav','audio/x-wav':'wav'}[mime];
     if(!ext||blob.size>4000000)throw Error('语音格式不支持或文件过大');
     const file=session.user.id+'/'+(data.clientId||crypto.randomUUID())+'.'+ext;
     progress('正在上传语音…');
-    try{await request('/storage/v1/object/voices/'+file,{method:'POST',headers:{'Content-Type':mime},body:blob})}
-    catch(error){if(!(data.clientId&&(error.status===409||String(error.code)==='409'||error.code==='Duplicate')))throw error}
-    return {audio_path:file,audio_seconds:data.audio_seconds};
+    const fields={audio_path:file,audio_seconds:data.audio_seconds};
+    try{await request('/storage/v1/object/voices/'+file,{method:'POST',headers:{'Content-Type':mime},body:blob});return {fields,owned:[file]}}
+    catch(error){
+      if(data.clientId&&duplicateUpload(error))return {fields,owned:[]};
+      throw error;
+    }
+  }
+  async function removeUploaded(bucket,path){
+    if(!path)return;
+    try{await request('/storage/v1/object/'+bucket+'/'+path,{method:'DELETE'})}catch{ /* 清理失败不掩盖原始错误。 */ }
+  }
+  // 409 冲突说明已有同名写入，不能当作失败去删文件；其余 4xx 才考虑清理本请求自传的孤儿。
+  const serverRejected=error=>Number.isInteger(error?.status)&&error.status>=400&&error.status<500&&error.status!==409;
+  async function isReferenced(bucket,path){
+    // 删除前再确认没有日记/批注引用该路径；查询失败时保守视为已引用。
+    try{
+      const col=bucket==='photos'?'photo':'audio_path';
+      const filter=col+'=eq.'+encodeURIComponent(path)+'&select=id';
+      const [entries,notes]=await Promise.all([
+        table('entries',filter),
+        bucket==='voices'?table('notes','audio_path=eq.'+encodeURIComponent(path)+'&select=id'):[]
+      ]);
+      return entries.length>0||notes.length>0;
+    }catch{return true}
+  }
+  async function cleanupUploads(items){
+    await Promise.all(items.map(async ({bucket,path})=>{
+      if(!path||await isReferenced(bucket,path))return;
+      await removeUploaded(bucket,path);
+    }));
   }
   async function performApi(path, data,progress=()=>{}) {
     if (path === '/login') {
@@ -118,12 +171,19 @@ window.cloudApi = (() => {
       return {
         who, recent, voiceReady, entryVoiceReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
         entries: entries.map(({body,...entry}) => ({
-          ...entry,reply_count:counts.get(entry.id)||0, preview: body.replace(/[\r\n]/g,'').length <= 100 ? body : body.slice(0,120)
+          ...entry,reply_count:counts.get(entry.id)||0,
+          preview: shortText(body)?body:Array.from(body).slice(0,120).join(''),
+          preview_truncated: !shortText(body)
         }))
       };
     }
     if(/^\/entry-voice\/\d+$/.test(path)){
       const [row]=await table('entries','id=eq.'+Number(path.split('/')[2])+'&select=audio_path,audio_seconds');
+      if(!row?.audio_path)throw Error('语音不存在');
+      return {audio:await signedUrl('voices',row.audio_path),audio_seconds:row.audio_seconds};
+    }
+    if(/^\/note-voice\/\d+$/.test(path)){
+      const [row]=await table('notes','id=eq.'+Number(path.split('/')[2])+'&select=audio_path,audio_seconds');
       if(!row?.audio_path)throw Error('语音不存在');
       return {audio:await signedUrl('voices',row.audio_path),audio_seconds:row.audio_seconds};
     }
@@ -136,7 +196,7 @@ window.cloudApi = (() => {
       ]);
       if (!rows.length) throw new Error('内容不存在');
       const entry = rows[0]; entry.photo = await photoUrl(entry.photo);entry.audio=entry.audio_path?await signedUrl('voices',entry.audio_path):null;
-      return { entry, notes:await Promise.all(notes.map(noteMedia)), additions };
+      return { entry, notes:await Promise.all(notes.map(safeNoteMedia)), additions };
     }
     if(['/entries','/notes','/additions'].includes(path)&&data){
       if(!data.body?.trim()&&!(['/notes','/entries'].includes(path)&&data.audio))throw Error('先写点内容再发送');
@@ -147,32 +207,42 @@ window.cloudApi = (() => {
         const filter='stamp=eq.'+encodeURIComponent(data.stamp)+(tableName==='additions'?'&entry=eq.'+data.entry:'&author=eq.'+slot);
         const matches=await table(tableName,filter);
         const found=matches.find(r=>r.body===data.body&&(tableName==='entries'||r.entry===data.entry)&&(tableName!=='notes'||r.start===data.start&&r.end===data.end));
-        if(found)return tableName==='entries'?{id:found.id}:tableName==='notes'?{note:await noteMedia(found)}:{};
+        if(found)return tableName==='entries'?{id:found.id}:tableName==='notes'?{note:await safeNoteMedia(found)}:{};
       }
       if(tableName==='entries'){
-        let photo=null;
-        if(data.photo){
-          progress('正在上传照片…');
-          const blob=await(await fetch(data.photo)).blob();
-          photo=session.user.id+'/'+(data.clientId||crypto.randomUUID())+'.jpg';
-          try{
-            await request('/storage/v1/object/photos/'+photo,{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob});
-          }catch(error){
-            if(!(data.clientId&&(error.status===409||String(error.code)==='409'||error.code==='Duplicate')))throw error;
-          }
+        const owned=[];
+        let photo=null,voice={fields:{},owned:[]};
+        try{
+          const image=await uploadPhoto(data,progress);
+          photo=image.path;
+          if(image.owned)owned.push({bucket:'photos',path:photo});
+          voice=await uploadVoice(data,progress);
+          for(const path of voice.owned)owned.push({bucket:'voices',path});
+          progress('正在保存日记…');
+          const [row]=await insert('entries',{body:data.body,photo,photo_at:data.photoAt,...voice.fields,...(data.stamp?{stamp:data.stamp}:{})});
+          return {id:row.id};
+        }catch(error){
+          if(serverRejected(error))await cleanupUploads(owned);
+          throw error;
         }
-        const voice=await uploadVoice(data,progress);
-        progress('正在保存日记…');
-        const [row]=await insert('entries',{body:data.body,photo,photo_at:data.photoAt,...voice,...(data.stamp?{stamp:data.stamp}:{})});
-        return {id:row.id};
       }
       progress('正在保存…');
       const {clientId,audio,audio_seconds,...values}=data;
-      if(tableName==='notes'&&audio){
-        Object.assign(values,await uploadVoice(data,progress));progress('正在保存回应…');
+      let owned=[],row;
+      try{
+        if(tableName==='notes'&&audio){
+          const voice=await uploadVoice(data,progress);
+          Object.assign(values,voice.fields);
+          owned=voice.owned.map(path=>({bucket:'voices',path}));
+          progress('正在保存回应…');
+        }
+        row=(await insert(tableName,values))[0];
+      }catch(error){
+        if(serverRejected(error))await cleanupUploads(owned);
+        throw error;
       }
-      const [row]=await insert(tableName,values);
-      return tableName==='notes'?{note:await noteMedia(row)}:{};
+      // 批注已写入后才取播放链接；签名失败保留批注，交给播放器按需重试。
+      return tableName==='notes'?{note:await safeNoteMedia(row)}:{};
     }
     if (path === '/export') {
       const [entries,notes,additions] = await Promise.all([table('entries'),table('notes'),table('additions')]);

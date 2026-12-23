@@ -61,7 +61,7 @@ const server=http.createServer(async(req,res)=>{
   res.setHeader('Referrer-Policy','no-referrer');
   res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'");
   try {
-    const route=req.url;
+    const route=new URL(req.url,'http://localhost').pathname;
     if(req.method==='GET' && ['/','/app.js','/app.bundle.js','/config.js','/cloud.js','/experience.css','/vendor/pdf-lib.min.js'].includes(route)){
       res.writeHead(200,{'Content-Type':route==='/'?'text/html; charset=utf-8':route.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8'});
       return res.end(fs.readFileSync(path.join(__dirname,'site',route==='/'?'index.html':route.slice(1))));
@@ -95,10 +95,18 @@ const server=http.createServer(async(req,res)=>{
         WHERE n.id IN (SELECT max(id) FROM notes WHERE author<>? GROUP BY entry,start,end)
         ORDER BY n.id DESC LIMIT 3`).all(who).map(({original,...item})=>({...item,quote:original.slice(item.start,item.end)||'这条语音'}));
       return json(res,200,{who,recent,voiceReady:true,entryVoiceReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
-        entries:db.prepare('SELECT id,author,stamp,audio_seconds,substr(body,1,120) AS preview,(SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count FROM entries ORDER BY stamp DESC,id DESC').all()});
+        entries:db.prepare(`SELECT id,author,stamp,audio_seconds,
+          CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN body ELSE substr(body,1,120) END AS preview,
+          CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN 0 ELSE 1 END AS preview_truncated,
+          (SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count
+          FROM entries ORDER BY stamp DESC,id DESC`).all().map(({preview_truncated,...item})=>({...item,preview_truncated:Boolean(preview_truncated)}))});
     }
     if(req.method==='GET' && /^\/entry-voice\/\d+$/.test(route)){
       const row=db.prepare('SELECT audio,audio_seconds FROM entries WHERE id=?').get(Number(route.split('/')[2]));
+      if(!row?.audio)fail(404,'语音不存在');return json(res,200,row);
+    }
+    if(req.method==='GET' && /^\/note-voice\/\d+$/.test(route)){
+      const row=db.prepare('SELECT audio,audio_seconds FROM notes WHERE id=?').get(Number(route.split('/')[2]));
       if(!row?.audio)fail(404,'语音不存在');return json(res,200,row);
     }
     if(req.method==='GET' && /^\/entries\/\d+$/.test(route)){
