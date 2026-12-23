@@ -206,17 +206,19 @@ async function verifyBrowser(ctx){
   assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习什么都没留下$/.test(s.texts[0])),'两项都没有时显示对方什么都没留下: '+JSON.stringify(home.summaries));
   assert.ok(home.summaries.every(s=>!s.clipped),'信息块不得截断内容: '+JSON.stringify(home.summaries));
   assert.equal(home.overflow,0,'首页 390px 无横向溢出');
-  // 真机字体放大与 ≤360px 窄屏的鲁棒性：放大 1.3 倍后仍不截断、左端仍对齐。
+  // 真机字体放大与 ≤360px 窄屏：字号放大到 16px（约 1.3 倍）后仍为单行、不截断、左端对齐（等宽随 resize 重算）。
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
   const scaled=await cdp.eval(`
-    document.querySelectorAll('#home .date-activity').forEach(e=>e.style.fontSize='13px');
+    document.querySelectorAll('#home .date-activity').forEach(e=>e.style.fontSize='16px');
+    dispatchEvent(new Event('resize'));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
     const rows=[...document.querySelectorAll('#home .date-summary')].map(s=>{const e=s.querySelector('.date-activity');
-      return {left:Math.round(e.getBoundingClientRect().left),clipped:e.scrollWidth>e.clientWidth+1}});
+      return {left:Math.round(e.getBoundingClientRect().left),clipped:e.scrollWidth>e.clientWidth+1,h:Math.round(e.getBoundingClientRect().height),fs:parseFloat(getComputedStyle(e).fontSize)}});
     const overflow=document.documentElement.scrollWidth-window.innerWidth;
     document.querySelectorAll('#home .date-activity').forEach(e=>e.style.fontSize='');
     return {rows,overflow};`);
   assert.ok(scaled.rows.every(r=>!r.clipped),'360px + 1.3 倍字体下仍不截断: '+JSON.stringify(scaled.rows));
   assert.equal(new Set(scaled.rows.map(r=>r.left)).size,1,'字体放大后左端仍对齐');
+  assert.ok(scaled.rows.every(r=>r.h<=r.fs*1.3*1.5),'360px + 约 1.3 倍字体下每行信息仍为单行: '+JSON.stringify(scaled.rows));
   assert.equal(scaled.overflow,0,'360px 放大字体无横向溢出');
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
 
