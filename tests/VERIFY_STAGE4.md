@@ -258,3 +258,27 @@ OK: PRODUCT_TIMELINE_SPEC.md 验收清单全部通过（本地/模拟，不含�
 - 新增回归断言：另一日期先放 A 的日记，调用 `/date/:id` 前后 `activity` 数组逐项不变；`/timeline-seen` 返回 404；云端模拟断言无 `timeline_seen_at` 探测、无 PATCH、无 `limit=1` / `limit=60` / 关联正文查询；浏览器断言首页文案不含「新写/新回复」。
 - 静态审查断言：`cloud/timeline-seen.sql` 不再存在，运行时代码无 `timeline_seen` / `seenReady` / `seenAt` / `recent` / `latest` / `recentOrigin` 残留，CSS 无旧卡片样式且保留 `.excerpt` / `.short`。
 - 原有验收（内容顺序、失败重试、100 字折叠、气泡定位与滚动位置、390px 语音条与兼容）复跑仍通过，详见 §9.4。真实 Supabase RLS 与真机体验仍按 §9.5 的限制看待。
+
+### 10.4 发布前资源版本引用核对（用户只读复核提出）
+
+用户复核后将本批改动签收为「待合并候选」，同时指出：工作区 `site/index.html` 仍是外部改动（`app.bundle.js?v=1ba1ccedeb`），与本轮构建产物版本不一致，部署前必须解决，且不能覆盖该外部改动。用户此次只做只读检查，未重跑测试。
+
+**核对结论：现有 Pages 流程已能在 CI 内自洽解决版本引用，无需改 `site/index.html`，也无需改 workflow。**
+
+- 机制：`.github/workflows/pages.yml` 在 `upload-pages-artifact` 前执行 `node scripts/build.cjs`；该脚本在 CI 检出副本里重新拼接 `site/app.bundle.js`，再按同一产物哈希改写 `site/index.html` 的 `app.bundle.js?v=` 与 `data-pdf-lib=...?v=`。CI 检出的是 `main` 上的 `site/index.html`（`v=d3ecd2d492`），不是工作区的 `v=1ba1ccedeb`；写入的也只是 CI 副本，用户工作区文件不受影响。
+- 隔离验证：`git archive HEAD` 导出到临时目录 → 运行 `scripts/build.cjs` → 比对 → 清理，全程不碰工作区、不部署。
+
+| 核对项 | 结果 |
+| --- | --- |
+| CI 检出源码生成的 `app.bundle.js` hash | `1666c843c5` |
+| CI `index.html` 写入的 bundle 版本 | `1666c843c5`（一致） |
+| CI PDF 库 hash / `data-pdf-lib` 版本 | `e407401e1d` / `e407401e1d`（一致） |
+| CI bundle 是否残留已删除的时间戳链路 | 否 |
+
+- **行尾差异说明**：仓库内为 LF、工作区部分文件为 CRLF（`git ls-files --eol`），故本地手工拼接的 bundle 为 `35a101e075`，与 CI 检出 LF 后的 `1666c843c5` 不同；CI 用自己产物的哈希写版本参数，各自自洽，不影响正确性。工作区 `site/app.bundle.js` 被 `.gitignore` 忽略，不进提交；外部改动的 `site/index.html` 未夹带进任何提交。
+
+发布前的约束与核对步骤：
+
+1. 合并只能使用本分支的提交，`main` 仍为 `ff8f7ef`；**不要把工作区 `site/index.html` 的 `v=1ba1ccedeb` 提交或覆盖**，一旦夹带即等于覆盖该外部改动。
+2. 合并触发 Pages 后，在 Actions run 与线上页面确认 `app.bundle.js?v=1666c843c5`（若合并内容有变需重新计算）、`data-pdf-lib` 版本一致，再打开线上页面确认时间线界面。
+3. 本轮仍**未推送、未合并、未部署**；以上是发布前条件与证据，不代表已执行部署。
