@@ -222,3 +222,33 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 @media(max-height:520px){#thread{top:12px}#thread .quote{max-height:56px}.bottom-nav{padding-top:4px;padding-bottom:4px}.bottom-nav button{min-height:40px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
+
+/* 设置页：账户概览、阅读外观、数据保存三段清晰分组。 */
+.settings-body{padding-top:24px;padding-bottom:40px;background:var(--paper)}
+.settings-profile{display:flex;align-items:center;gap:12px;padding:0 4px 28px}
+.settings-avatar{display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:12px;background:var(--own);color:var(--accent);font-size:20px;font-weight:600}
+.settings-profile b{display:block;font-size:16px;font-weight:600;line-height:1.4}
+.settings-profile small{display:block;margin-top:2px;font-size:12px;color:var(--muted)}
+.settings-group{margin:0 0 24px;padding:20px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.settings-group h2{font-size:18px;line-height:1.4;font-weight:600}
+.settings-intro{margin-top:4px;margin-bottom:24px;font-size:12px;color:var(--muted)}
+.settings-group h3{margin:0 0 12px;font-size:13px;color:var(--ink);font-weight:500}
+.settings-group .theme-options{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.settings-group .theme-options button{min-height:48px;border-radius:9px;font-size:13px;padding:8px}
+.settings-group .theme-options button[aria-pressed=true]{border-color:var(--accent);background:var(--soft);font-weight:600}
+.appearance-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:24px;padding-top:20px;border-top:1px solid var(--line)}
+.appearance-fields label{margin:0;font-size:12px;color:var(--muted)}
+.appearance-fields select{margin-top:8px;min-height:44px;padding:8px 10px;font-size:14px;color:var(--ink)}
+.data-group .settings-intro{margin-bottom:8px}
+.settings-group .setting-action{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;color:var(--ink);font-weight:400}
+.settings-group .setting-action+.setting-action{border-top:1px solid var(--line)}
+.setting-action-copy{text-align:left;min-width:0}
+.setting-action-copy b{display:block;font-size:14px;font-weight:500}
+.setting-action-copy small{display:block;margin:3px 0 0;color:var(--muted);font-size:12px;line-height:1.5}
+.settings-group .setting-action>span:last-child{flex:none;color:var(--muted);font-size:22px;line-height:1}
+.account-group{margin-bottom:0}.account-group h2{margin-bottom:8px}
+.account-group .setting-action{color:var(--ink);border:0}
+.account-group .setting-action>span:last-child{font-size:22px}
+.export-status:not(:empty){padding-top:12px}
+@media(max-width:360px){.settings-group{padding:16px}.settings-group .theme-options{gap:5px}.settings-group .theme-options button{font-size:12px;padding:6px}.appearance-fields{gap:8px}}
+

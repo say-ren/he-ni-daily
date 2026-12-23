@@ -37,14 +37,14 @@ function applyAppearance(){
 function settings(){
   requestVersion++;
   const pref=appearance();
-  page('settings',header('','设置','<small class="account-name">'+nameOf(me)+'</small>')+
-    '<div class="scroll settings-body"><h2>设置</h2>'+
-    '<div class="settings-group"><h3>外观</h3><label for="theme">页面颜色</label><div class="theme-options" id="theme" role="group" aria-label="页面颜色">'+
+  page('settings',header('','设置')+
+    '<div class="scroll settings-body"><div class="settings-profile"><span class="settings-avatar" aria-hidden="true">'+nameOf(me).slice(0,1)+'</span><div><b>'+nameOf(me)+'</b><small>这台设备上的个人设置</small></div></div>'+
+    '<div class="settings-group appearance-group"><h2>阅读外观</h2><p class="settings-intro">调整自己看日记时的样子</p><h3>页面颜色</h3><div class="theme-options" id="theme" role="group" aria-label="页面颜色">'+
     [['green','浅绿'],['sand','米色'],['blue','浅蓝'],['rose','浅粉'],['violet','淡紫'],['gray','雾灰']].map(([v,label])=>'<button data-theme="'+v+'" aria-pressed="'+((pref.theme||'green')===v)+'">'+label+'</button>').join('')+
-    '</div><label for="textSize">字号</label><select id="textSize">'+[[14,'较小'],[15,'适中'],[16,'标准'],[17,'较大'],[18,'大号'],[20,'特大']].map(([v,label])=>'<option value="'+v+'" '+((pref.size||15)===v?'selected':'')+'>'+label+'</option>').join('')+
-    '</select><label for="typeface">字体风格</label><select id="typeface">'+[['system','系统字体'],['serif','宋体风格'],['mono','等宽风格']].map(([v,label])=>'<option value="'+v+'" '+((pref.typeface||'system')===v?'selected':'')+'>'+label+'</option>').join('')+'</select><small>外观只影响当前账户在这台设备上的显示，字体效果随设备支持而异。</small></div>'+
-    '<div class="settings-group"><h3>导出与保存</h3><button class="setting-action" data-action="exportPdf">导出 PDF <span>下载图文日记册 ›</span></button><button class="setting-action" data-action="export">下载完整备份 <span>包含文字、照片、语音与批注，供迁移或恢复 ›</span></button></div>'+
-    '<p id="exportStatus" class="export-status" role="status"></p><div class="settings-group account-group"><h3>账户</h3><div class="current-account">当前登录 <b>'+nameOf(me)+'</b></div><button class="setting-action" data-action="logout">退出登录 <span>›</span></button></div></div>');
+    '</div><div class="appearance-fields"><label for="textSize">字号<select id="textSize">'+[[14,'较小'],[15,'适中'],[16,'标准'],[17,'较大'],[18,'大号'],[20,'特大']].map(([v,label])=>'<option value="'+v+'" '+((pref.size||15)===v?'selected':'')+'>'+label+'</option>').join('')+
+    '</select></label><label for="typeface">字体<select id="typeface">'+[['system','系统字体'],['serif','宋体风格'],['mono','等宽风格']].map(([v,label])=>'<option value="'+v+'" '+((pref.typeface||'system')===v?'selected':'')+'>'+label+'</option>').join('')+'</select></label></div></div>'+
+    '<div class="settings-group data-group"><h2>保存这本日记</h2><p class="settings-intro">随时下载一份留在自己手里</p><button class="setting-action" data-action="exportPdf"><span class="setting-action-copy"><b>导出 PDF</b><small>适合阅读和留存的图文日记册</small></span><span aria-hidden="true">›</span></button><button class="setting-action" data-action="export"><span class="setting-action-copy"><b>下载完整备份</b><small>包含文字、照片、语音和批注</small></span><span aria-hidden="true">›</span></button><p id="exportStatus" class="export-status" role="status"></p></div>'+
+    '<div class="settings-group account-group"><h2>账户</h2><button class="setting-action" data-action="logout"><span class="setting-action-copy"><b>退出登录</b><small>下次打开时需要重新登录</small></span><span aria-hidden="true">›</span></button></div></div>');
   function savePref(){
     try{localStorage.setItem('appearance-'+me,JSON.stringify(pref));applyAppearance()}catch{notify('外观设置保存失败')}
   }
