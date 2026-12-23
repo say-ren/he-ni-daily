@@ -4,7 +4,7 @@ window.cloudApi = (() => {
   if (!config) return null;
   const sessionKey = 'journal-auth-' + config.url;
   let session = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
-  let refreshing,slot,voiceReady=false,entryVoiceReady=false;
+  let refreshing,slot,voiceReady=false,entryVoiceReady=false,photoNotesReady=false;
   const writes=new Map(),signedCache=new Map();
   function save(value) {
     if(session?.user?.id!==value?.user?.id){slot=null;signedCache.clear()}
@@ -154,7 +154,7 @@ window.cloudApi = (() => {
       const [archive,latestRows,replies]=await Promise.all([
         table('entries','select=id,stamp&order=stamp.desc,id.desc'),
         table('entries','select=id,author,stamp,body,audio_seconds&author=eq.'+other+'&order=stamp.desc,id.desc&limit=1'),
-        table('notes','select=*,entries(body,stamp)&author=eq.'+other+'&order=id.desc&limit=60')
+        table('notes','select=*,entries(body,stamp,photo_at)&author=eq.'+other+'&order=id.desc&limit=60')
       ]);
       if(!voiceReady){
         try{await request('/rest/v1/notes?select=audio_path,audio_seconds&limit=0');voiceReady=true}
@@ -164,17 +164,21 @@ window.cloudApi = (() => {
         try{await request('/rest/v1/entries?select=audio_path,audio_seconds&limit=0');entryVoiceReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
       }
+      if(!photoNotesReady){
+        try{await request('/rest/v1/notes?select=target,photo_at&limit=0');photoNotesReady=true}
+        catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
+      }
       const seen=new Set();
       const recent=replies.filter(n=>{
-        const key=[n.entry,n.start,n.end].join(':');
+        const key=[n.entry,n.target||'text',n.start,n.end].join(':');
         if(seen.has(key))return false;
         seen.add(key);return true;
-      }).slice(0,3).map(n=>({...n,quote:n.entries.body.slice(n.start,n.end)||'这条语音',written:n.entries.stamp}));
+      }).slice(0,3).map(n=>({...n,quote:n.target==='photo'?'照片':n.entries.body.slice(n.start,n.end)||'这条语音',written:n.entries.stamp}));
       const latestRow=latestRows[0];
       const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,audio_seconds:latestRow.audio_seconds,
         preview:previewOf(latestRow.body),preview_truncated:!shortText(latestRow.body)}:null;
       return {
-        who, recent, latest, voiceReady, entryVoiceReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
+        who, recent, latest, voiceReady, entryVoiceReady, photoNotesReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
         archive
       };
     }
@@ -222,7 +226,9 @@ window.cloudApi = (() => {
         if(!slot)slot=(await table('members','select=slot'))[0]?.slot;
         const filter='stamp=eq.'+encodeURIComponent(data.stamp)+(tableName==='additions'?'&entry=eq.'+data.entry:'&author=eq.'+slot);
         const matches=await table(tableName,filter);
-        const found=matches.find(r=>r.body===data.body&&(tableName==='entries'||r.entry===data.entry)&&(tableName!=='notes'||r.start===data.start&&r.end===data.end));
+        const found=matches.find(r=>r.body===data.body&&(tableName==='entries'||r.entry===data.entry)
+          &&(tableName!=='notes'||(r.start===data.start&&r.end===data.end&&(r.target||'text')===(data.target||'text')
+            &&(data.target!=='photo'||r.photo_at===data.photo_at))));
         if(found)return tableName==='entries'?{id:found.id}:tableName==='notes'?{note:await safeNoteMedia(found)}:{};
       }
       if(tableName==='entries'){

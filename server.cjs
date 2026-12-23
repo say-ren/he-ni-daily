@@ -24,6 +24,7 @@ require('./seed.cjs')(db);
 require('./photo-samples.cjs')(db);
 db.exec('CREATE TABLE IF NOT EXISTS additions(id INTEGER PRIMARY KEY,entry INTEGER NOT NULL REFERENCES entries(id),stamp TEXT NOT NULL,body TEXT NOT NULL)');
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
+for(const [column,type] of [['target',"TEXT NOT NULL DEFAULT 'text'"],['photo_at','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name===column))db.exec('ALTER TABLE entries ADD COLUMN '+column+' '+type);
 const sessions = new Map();
 function json(res, status, value) {
@@ -94,13 +95,14 @@ const server=http.createServer(async(req,res)=>{
     if(!post && req.method==='GET' && route==='/entries'){
       const other=who==='A'?'B':'A';
       const recent=db.prepare(`
-        SELECT n.entry,n.start,n.end,n.body,n.stamp,n.audio_seconds,e.body AS original,e.stamp AS written
+        SELECT n.entry,n.start,n.end,n.target,n.photo_at,n.body,n.stamp,n.audio_seconds,e.body AS original,e.stamp AS written
         FROM notes n JOIN entries e ON e.id=n.entry
-        WHERE n.author=? AND n.id IN (SELECT max(id) FROM notes WHERE author=? GROUP BY entry,start,end)
-        ORDER BY n.id DESC LIMIT 3`).all(other,other).map(({original,...item})=>({...item,quote:original.slice(item.start,item.end)||'这条语音'}));
+        WHERE n.author=? AND n.id IN (SELECT max(id) FROM notes WHERE author=? GROUP BY entry,start,end,target)
+        ORDER BY n.id DESC LIMIT 3`).all(other,other).map(({original,...item})=>({...item,
+          quote:item.target==='photo'?'照片':original.slice(item.start,item.end)||'这条语音'}));
       const latestRow=db.prepare('SELECT id,author,stamp,body,audio_seconds FROM entries WHERE author=? ORDER BY stamp DESC,id DESC LIMIT 1').get(other);
       const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,preview:previewOf(latestRow.body),preview_truncated:truncatedOf(latestRow.body),audio_seconds:latestRow.audio_seconds}:null;
-      return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
+      return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
         archive:db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all()});
     }
     if(req.method==='GET' && /^\/date\/\d+$/.test(route)){
@@ -154,17 +156,24 @@ const server=http.createServer(async(req,res)=>{
     }
     if(post && route==='/notes'){
       const data=await payload(req),{entry,start,end,body}=data;
+      if(data.target!==undefined&&data.target!=='photo'&&data.target!=='text')fail(400,'回应目标无效');
+      const target=data.target==='photo'?'photo':'text';
       if(![entry,start,end].every(Number.isSafeInteger))fail(400,'原文位置无效');
-      const row=db.prepare('SELECT body,audio FROM entries WHERE id=?').get(entry);
-      if(!row || start<0 || end<start || end===start&&!(start===0&&row.audio) || end>row.body.length)fail(400,'原文位置无效');
+      const row=db.prepare('SELECT body,audio,photo,photo_at FROM entries WHERE id=?').get(entry);
+      if(!row)fail(400,'记录不存在');
+      let photoAt=null;
+      if(target==='photo'){
+        if(!row.photo||start!==0||end!==0||!Number.isSafeInteger(data.photo_at)||data.photo_at!==(row.photo_at??0))fail(400,'照片回应目标无效');
+        photoAt=data.photo_at;
+      }else if(start<0||end<start||end===start&&!(start===0&&row.audio)||end>row.body.length)fail(400,'原文位置无效');
       const {audio,seconds}=audioFields(data);
       if(typeof body!=='string'||body.length>4000||!body.trim()&&!audio)fail(400,'先写内容或录一段语音');
       const text=body.trim(),stamp=requestStamp(data);
       db.exec('BEGIN IMMEDIATE');
       try{
-        const existing=data.clientId?db.prepare('SELECT * FROM notes WHERE entry=? AND start=? AND end=? AND author=? AND stamp=? AND body=?').get(entry,start,end,who,stamp,text):null;
+        const existing=data.clientId?db.prepare('SELECT * FROM notes WHERE entry=? AND start=? AND end=? AND target=? AND photo_at IS ? AND author=? AND stamp=? AND body=?').get(entry,start,end,target,photoAt,who,stamp,text):null;
         if(existing){db.exec('COMMIT');return json(res,200,{note:existing})}
-        const created=db.prepare('INSERT INTO notes(entry,start,end,author,stamp,body,audio,audio_seconds) VALUES(?,?,?,?,?,?,?,?)').run(entry,start,end,who,stamp,text,audio,seconds);
+        const created=db.prepare('INSERT INTO notes(entry,start,end,target,photo_at,author,stamp,body,audio,audio_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)').run(entry,start,end,target,photoAt,who,stamp,text,audio,seconds);
         const note=db.prepare('SELECT * FROM notes WHERE id=?').get(created.lastInsertRowid);
         db.exec('COMMIT');return json(res,201,{note});
       }catch(error){db.exec('ROLLBACK');throw error}
