@@ -4,7 +4,7 @@ window.cloudApi = (() => {
   if (!config) return null;
   const sessionKey = 'journal-auth-' + config.url;
   let session = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
-  let refreshing,slot,voiceReady=false,entryVoiceReady=false,photoNotesReady=false;
+  let refreshing,slot,voiceReady=false,entryVoiceReady=false,photoNotesReady=false,draftReady=false;
   const writes=new Map(),signedCache=new Map();
   function save(value) {
     if(session?.user?.id!==value?.user?.id){slot=null;signedCache.clear()}
@@ -79,6 +79,64 @@ window.cloudApi = (() => {
     catch{return {...note,audio:null}} // 签名失败不影响已保存的批注，播放时再取链接
   }
   const duplicateUpload=error=>error?.status===409||String(error?.code)==='409'||error?.code==='Duplicate';
+  const draftBucket='draft-media';
+  const draftExt={'audio/webm':'webm','audio/mp4':'mp4','audio/ogg':'ogg','audio/wav':'wav','audio/x-wav':'wav'};
+  async function safeSigned(bucket,path){try{return await signedUrl(bucket,path)}catch{return null}}
+  async function draftView(row){return {...row,audio:await safeSigned(draftBucket,row.audio_path),photo:await safeSigned(draftBucket,row.photo_path)}}
+  async function loadDraft(id,kind){
+    if(!Number.isSafeInteger(id))throw Error('草稿标识无效');
+    const [row]=await table('drafts','id=eq.'+id+'&select=*');
+    if(row&&row.kind!==kind)throw Error('草稿类型不符');
+    // 草稿已删除时返回 null，让同一 clientId 的重试命中幂等分支而不是报错或重复写入。
+    return row||null;
+  }
+  // 发布成功后才清理草稿；失败或断网时不做任何删除。
+  async function dropDraft(draft){
+    try{await request('/rest/v1/drafts?id=eq.'+draft.id,{method:'DELETE'})}catch{ /* 发布已成功，不掩盖成功结果 */ }
+    for(const path of [draft.audio_path,draft.photo_path])if(path)await removeUploaded(draftBucket,path);
+  }
+  async function uploadDraftBlob(path,value,mime){
+    const blob=await(await fetch(value)).blob(),type=mime||blob.type.split(';')[0];
+    try{await request('/storage/v1/object/'+draftBucket+'/'+path,{method:'POST',headers:{'Content-Type':type},body:blob});return true}
+    catch(error){if(duplicateUpload(error))return false;throw error}
+  }
+  // 草稿媒体先传到独立的私有桶，再写 drafts 行；未发布内容不进 entries/notes。
+  async function draftValues(data,progress){
+    if(data.kind!=='entry'&&data.kind!=='note')throw Error('草稿类型无效');
+    if(typeof data.clientId!=='string'||!/^[a-zA-Z0-9-]{16,64}$/.test(data.clientId)||!Number.isFinite(Date.parse(data.stamp)))throw Error('保存标识无效，请刷新后重试');
+    const body=typeof data.body==='string'?data.body:'',clientId=data.clientId,owned=[];
+    const fields={kind:data.kind,body,client_id:clientId,stamp:data.stamp,audio_path:null,audio_seconds:null,photo_path:null};
+    if(data.audio){
+      if(!data.audio.startsWith('data:audio/')||!Number.isInteger(data.audio_seconds)||data.audio_seconds<1||data.audio_seconds>120)throw Error('语音格式或时长无效');
+      const blob=await(await fetch(data.audio)).blob(),mime=blob.type.split(';')[0],ext=draftExt[mime];
+      if(!ext||blob.size>4000000)throw Error('语音格式不支持或文件过大');
+      const path=session.user.id+'/'+clientId+'-voice.'+ext;
+      progress('正在上传语音到草稿…');
+      if(await uploadDraftBlob(path,data.audio,mime))owned.push({bucket:draftBucket,path});
+      fields.audio_path=path;fields.audio_seconds=data.audio_seconds;
+    }
+    if(data.photo){
+      const path=session.user.id+'/'+clientId+'-photo.jpg';
+      progress('正在上传照片到草稿…');
+      if(await uploadDraftBlob(path,data.photo,'image/jpeg'))owned.push({bucket:draftBucket,path});
+      fields.photo_path=path;
+    }
+    if(data.kind==='entry'){
+      Object.assign(fields,{entry:null,start:null,end:null,target:'text',photo_at:null,
+        photo_position:Number.isSafeInteger(data.photoAt)?Math.max(0,Math.min(body.length,data.photoAt)):body.length});
+    }else{
+      if(![data.entry,data.start,data.end].every(Number.isSafeInteger))throw Error('回应位置无效');
+      if(data.target!==undefined&&data.target!=='text'&&data.target!=='photo')throw Error('回应目标无效');
+      const target=data.target==='photo'?'photo':'text';
+      Object.assign(fields,{entry:data.entry,start:data.start,end:data.end,target,photo_position:null,
+        photo_at:target==='photo'?(Number.isSafeInteger(data.photo_at)?data.photo_at:0):null});
+      if(target==='photo'&&!Number.isSafeInteger(data.photo_at))throw Error('照片回应目标无效');
+      // 目标是否真实存在由 notes 的约束与发布时的校验负责，草稿只保留显式目标信息。
+      const [row]=await table('entries','id=eq.'+data.entry+'&select=photo,photo_at');
+      if(!row||(target==='photo'&&(!row.photo||fields.photo_at!==(row.photo_at??0)||data.start!==0||data.end!==0)))throw Error('回应目标无效');
+    }
+    return {fields,owned};
+  }
   async function uploadPhoto(data,progress){
     if(!data.photo)return {path:null,owned:false};
     progress('正在上传照片…');
@@ -168,6 +226,10 @@ window.cloudApi = (() => {
         try{await request('/rest/v1/notes?select=target,photo_at&limit=0');photoNotesReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
       }
+      if(!draftReady){
+        try{await request('/rest/v1/drafts?select=id&limit=0');draftReady=true}
+        catch(error){if(!['42703','PGRST204','PGRST205','42P01'].includes(error.code))throw error}
+      }
       const seen=new Set();
       const recent=replies.filter(n=>{
         const key=[n.entry,n.target||'text',n.start,n.end].join(':');
@@ -178,7 +240,7 @@ window.cloudApi = (() => {
       const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,audio_seconds:latestRow.audio_seconds,
         preview:previewOf(latestRow.body),preview_truncated:!shortText(latestRow.body)}:null;
       return {
-        who, recent, latest, voiceReady, entryVoiceReady, photoNotesReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
+        who, recent, latest, voiceReady, entryVoiceReady, photoNotesReady, draftReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
         archive
       };
     }
@@ -191,6 +253,43 @@ window.cloudApi = (() => {
       return {from,to,entries:await Promise.all(rows.map(async({body,...item})=>({...item,
         photo:item.photo?await photoUrl(item.photo):null,reply_count:counts.get(item.id)||0,
         preview:previewOf(body),preview_truncated:!shortText(body)})))};
+    }
+    if(path==='/drafts'&&!data){
+      const rows=await table('drafts','select=*&order=created_at.desc,id.desc');
+      return {drafts:await Promise.all(rows.map(draftView))};
+    }
+    if(/^\/draft-voice\/\d+$/.test(path)){
+      const [row]=await table('drafts','id=eq.'+Number(path.split('/')[2])+'&select=audio_path,audio_seconds');
+      if(!row?.audio_path)throw Error('语音不存在');
+      return {audio:await signedUrl(draftBucket,row.audio_path),audio_seconds:row.audio_seconds};
+    }
+    if(path==='/drafts'&&data){
+      if(!slot)slot=(await table('members','select=slot'))[0]?.slot;
+      const id=data.draftId;
+      if(id!==undefined&&!Number.isSafeInteger(id))throw Error('草稿标识无效');
+      if(id!==undefined){const [own]=await table('drafts','id=eq.'+id+'&select=id');if(!own)throw Error('草稿不存在')}
+      const {fields,owned}=await draftValues(data,progress);
+      try{
+        const rows=id!==undefined
+          ? await request('/rest/v1/drafts?id=eq.'+id,{method:'PATCH',headers:{'Content-Type':'application/json',Prefer:'return=representation'},body:JSON.stringify(fields)})
+          : await insert('drafts',fields);
+        return {draft:await draftView(Array.isArray(rows)?rows[0]:rows)};
+      }catch(error){
+        if(id===undefined&&duplicateUpload(error)){
+          const [row]=await table('drafts','client_id=eq.'+data.clientId+'&select=*');
+          if(row)return {draft:await draftView(row)};
+        }
+        if(serverRejected(error))await cleanupUploads(owned);
+        throw error;
+      }
+    }
+    if(path==='/drafts/delete'&&data){
+      if(!Number.isSafeInteger(data.id))throw Error('草稿标识无效');
+      const [row]=await table('drafts','id=eq.'+data.id+'&select=*');
+      if(!row)throw Error('草稿不存在');
+      await request('/rest/v1/drafts?id=eq.'+data.id,{method:'DELETE'});
+      for(const path of [row.audio_path,row.photo_path])if(path)await removeUploaded(draftBucket,path);
+      return {};
     }
     if(/^\/entry-voice\/\d+$/.test(path)){
       const [row]=await table('entries','id=eq.'+Number(path.split('/')[2])+'&select=audio_path,audio_seconds');
@@ -219,17 +318,28 @@ window.cloudApi = (() => {
         paging:{day:all.filter(v=>Date.parse(v.stamp)>=Date.parse(from)&&Date.parse(v.stamp)<Date.parse(to)),newer:all[pos-1]||null,older:all[pos+1]||null} };
     }
     if(['/entries','/notes','/additions'].includes(path)&&data){
-      if(!data.body?.trim()&&!(['/notes','/entries'].includes(path)&&data.audio))throw Error('先写点内容再发送');
       const tableName=path.slice(1);
+      // 发布草稿前先确认属于本人且类型匹配；失败/断网时草稿与草稿媒体都不动。
+      const draft=data.draftId===undefined?null:await loadDraft(data.draftId,tableName==='entries'?'entry':'note');
+      if(!data.body?.trim()&&!(['/notes','/entries'].includes(path)&&(data.audio||draft?.audio_path)))throw Error('先写点内容再发送');
+      let entry=data.entry,start=data.start,end=data.end,target=data.target,photoAt=data.photo_at,position=data.photoAt;
+      if(draft&&tableName==='notes'){
+        entry=draft.entry;start=draft.start;end=draft.end;target=draft.target;
+        photoAt=draft.target==='photo'?draft.photo_at:null;
+      }
+      if(draft&&tableName==='entries'&&!Number.isSafeInteger(position))position=draft.photo_position??undefined;
       if(data.clientId){
         if(!/^[a-zA-Z0-9-]{16,64}$/.test(data.clientId)||!Number.isFinite(Date.parse(data.stamp)))throw Error('保存标识无效，请刷新后重试');
         if(!slot)slot=(await table('members','select=slot'))[0]?.slot;
         const filter='stamp=eq.'+encodeURIComponent(data.stamp)+(tableName==='additions'?'&entry=eq.'+data.entry:'&author=eq.'+slot);
         const matches=await table(tableName,filter);
-        const found=matches.find(r=>r.body===data.body&&(tableName==='entries'||r.entry===data.entry)
-          &&(tableName!=='notes'||(r.start===data.start&&r.end===data.end&&(r.target||'text')===(data.target||'text')
-            &&(data.target!=='photo'||r.photo_at===data.photo_at))));
-        if(found)return tableName==='entries'?{id:found.id}:tableName==='notes'?{note:await safeNoteMedia(found)}:{};
+        const found=matches.find(r=>r.body===data.body&&(tableName==='entries'||r.entry===entry)
+          &&(tableName!=='notes'||(r.start===start&&r.end===end&&(r.target||'text')===(target||'text')
+            &&(target!=='photo'||r.photo_at===photoAt))));
+        if(found){
+          if(draft)await dropDraft(draft); // 上一次已发布成功但响应丢失时，重试只补删草稿
+          return tableName==='entries'?{id:found.id}:tableName==='notes'?{note:await safeNoteMedia(found)}:{};
+        }
       }
       if(tableName==='entries'){
         const owned=[];
@@ -241,7 +351,8 @@ window.cloudApi = (() => {
           voice=await uploadVoice(data,progress);
           for(const path of voice.owned)owned.push({bucket:'voices',path});
           progress('正在保存日记…');
-          const [row]=await insert('entries',{body:data.body,photo,photo_at:data.photoAt,...voice.fields,...(data.stamp?{stamp:data.stamp}:{})});
+          const [row]=await insert('entries',{body:data.body,photo,photo_at:position,...voice.fields,...(data.stamp?{stamp:data.stamp}:{})});
+          if(draft)await dropDraft(draft);
           return {id:row.id};
         }catch(error){
           if(serverRejected(error))await cleanupUploads(owned);
@@ -249,7 +360,8 @@ window.cloudApi = (() => {
         }
       }
       progress('正在保存…');
-      const {clientId,audio,audio_seconds,...values}=data;
+      const {clientId,audio,audio_seconds,draftId,...values}=data;
+      if(tableName==='notes'&&draft){Object.assign(values,{entry,start,end,target});if(target==='photo')values.photo_at=photoAt}
       let owned=[],row;
       try{
         if(tableName==='notes'&&audio){
@@ -263,6 +375,7 @@ window.cloudApi = (() => {
         if(serverRejected(error))await cleanupUploads(owned);
         throw error;
       }
+      if(draft)await dropDraft(draft);
       // 批注已写入后才取播放链接；签名失败保留批注，交给播放器按需重试。
       return tableName==='notes'?{note:await safeNoteMedia(row)}:{};
     }
