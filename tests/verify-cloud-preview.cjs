@@ -22,7 +22,7 @@ const fakeFetch=async input=>{
   if(target.includes('select=audio_path,audio_seconds&limit=0'))return jsonResponse(200,[]);
   if(target.includes('/rest/v1/entries?')&&target.includes('select=id,stamp'))return jsonResponse(200,samples.map(({id})=>({id,stamp:'2026-12-23T08:00:00.000Z'})));
   if(target.includes('/rest/v1/entries?')&&target.includes('author=eq.B'))return jsonResponse(200,[]);
-  if(target.includes('/rest/v1/entries?')&&target.includes('select=id,author,stamp,body,audio_seconds'))return jsonResponse(200,samples.map(({id,body})=>({id,body,author:'A',stamp:'2026-12-23T08:00:00.000Z'})));
+  if(target.includes('/rest/v1/entries?')&&target.includes('select=id,author,stamp,body,')&&target.includes('audio_seconds'))return jsonResponse(200,samples.map(({id,body})=>({id,body,author:'A',stamp:'2026-12-23T08:00:00.000Z',photo:null,photo_at:null})));
   if(target.includes('/rest/v1/notes?')&&target.includes('select=entry'))return jsonResponse(200,[]);
   if(target.includes('/rest/v1/notes?'))return jsonResponse(200,[]);
   return jsonResponse(404,{message:'unexpected '+target});

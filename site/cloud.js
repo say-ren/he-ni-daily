@@ -181,11 +181,12 @@ window.cloudApi = (() => {
     if(/^\/date\/\d+$/.test(routeOf(path))){
       const id=Number(routeOf(path).split('/')[2]),q=paramsOf(path);
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds((await table('entries','id=eq.'+id+'&select=stamp'))[0]?.stamp);
-      const rows=await table('entries','select=id,author,stamp,body,audio_seconds&stamp=gte.'+encodeURIComponent(from)+'&stamp=lt.'+encodeURIComponent(to)+'&order=stamp.asc,id.asc');
+      const rows=await table('entries','select=id,author,stamp,body,photo,photo_at,audio_seconds&stamp=gte.'+encodeURIComponent(from)+'&stamp=lt.'+encodeURIComponent(to)+'&order=stamp.asc,id.asc');
       const notes=rows.length?await table('notes','select=entry&entry=in.('+rows.map(r=>r.id).join(',')+')'):[];
       const counts=new Map();for(const n of notes)counts.set(n.entry,(counts.get(n.entry)||0)+1);
-      return {from,to,entries:rows.map(({body,...item})=>({...item,reply_count:counts.get(item.id)||0,
-        preview:previewOf(body),preview_truncated:!shortText(body)}))};
+      return {from,to,entries:await Promise.all(rows.map(async({body,...item})=>({...item,
+        photo:item.photo?await photoUrl(item.photo):null,reply_count:counts.get(item.id)||0,
+        preview:previewOf(body),preview_truncated:!shortText(body)})))};
     }
     if(/^\/entry-voice\/\d+$/.test(path)){
       const [row]=await table('entries','id=eq.'+Number(path.split('/')[2])+'&select=audio_path,audio_seconds');

@@ -108,7 +108,7 @@ const server=http.createServer(async(req,res)=>{
       if(!selected)fail(404,'记录不存在');
       const q=new URL(req.url,'http://localhost').searchParams;
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds(selected.stamp);
-      const rows=db.prepare(`SELECT id,author,stamp,audio_seconds,
+      const rows=db.prepare(`SELECT id,author,stamp,photo,photo_at,audio_seconds,
         CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN body ELSE substr(body,1,120) END AS preview,
         CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN 0 ELSE 1 END AS preview_truncated,
         (SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count
