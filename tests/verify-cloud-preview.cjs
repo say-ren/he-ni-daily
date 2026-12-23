@@ -36,8 +36,8 @@ const sandbox={
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'site','cloud.js'),'utf8'),sandbox);
 const appSrc=fs.readFileSync(path.join(root,'site','app.js'),'utf8');
-const quickExpr=appSrc.match(/const quick=(.+);/)[1];
-const quick=v=>new Function('v','count','return '+quickExpr)(v,t=>Array.from(t.replace(/[\r\n]/g,'')).length);
+assert.ok(!appSrc.includes('const quick='),'100 字规则不得再决定是否可回应');
+assert.ok(appSrc.includes('expandCopy')&&appSrc.includes('entry-all'),'长文字应有展开入口且仍可回应');
 (async()=>{
   const feed=await sandbox.window.cloudApi('/entries');
   assert.ok(!calls.some(u=>u.includes('/rest/v1/entries?')&&u.includes('select=*')),'首页不得拉取全量正文');
@@ -51,7 +51,9 @@ const quick=v=>new Function('v','count','return '+quickExpr)(v,t=>Array.from(t.r
     const expectedShort=effective<=100;
     assert.equal(row.preview_truncated,!expectedShort,sample.name+' 的 preview_truncated 应正确');
     assert.equal(row.preview,expectedShort?sample.body:Array.from(sample.body).slice(0,120).join(''),sample.name+' 的预览截取应正确');
-    assert.equal(quick(row),expectedShort,sample.name+' 在日期页的快速回应入口应正确');
+    const textBlock=row.blocks.find(b=>b.kind==='text');
+    assert.equal(textBlock.truncated,!expectedShort,sample.name+' 的日期页文字块折叠标记应正确');
+    assert.equal(textBlock.preview,row.preview,sample.name+' 的有序文字块与预览一致');
   }
   console.log('OK: 云端首页摘要查询精简、短文字多行显示全文、长文字多行仅显示摘要、100 emoji 判为短文');
 })().catch(e=>{console.error(e);process.exitCode=1});

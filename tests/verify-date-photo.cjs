@@ -98,14 +98,15 @@ async function verifyBrowser(){
       const thumbs=[...document.querySelectorAll('#datePage .entry-thumb')];
       const first=thumbs[0]?.getBoundingClientRect();
       const style=thumbs[0]?getComputedStyle(thumbs[0].tagName==='IMG'?thumbs[0]:thumbs[0].querySelector('img')):null;
-      const withPhoto=[...document.querySelectorAll('#datePage .entry,#datePage .voice-entry')].filter(el=>el.querySelector('.entry-thumb'));
+      const withPhoto=[...document.querySelectorAll('#datePage .timeline-entry')].filter(el=>el.querySelector('.entry-thumb'));
       const order=withPhoto.map(el=>{
-        const t=el.querySelector('.entry-thumb'),txt=el.querySelector('.feed-copy span,.voice-entry-text');
-        return t.compareDocumentPosition(txt)&Node.DOCUMENT_POSITION_FOLLOWING?'thumb-first':'text-first';
+        const blocks=[...el.querySelectorAll('.timeline-blocks>.content-block')];
+        const atThumb=blocks.findIndex(b=>b.querySelector('.entry-thumb')),atText=blocks.findIndex(b=>b.querySelector('.block-copy'));
+        return atThumb>=0&&atText>=0&&atThumb<atText?'thumb-first':'text-first';
       });
       return {dateTitle:document.querySelector('#datePage header')?.textContent,count:thumbs.length,
         width:first?.width,height:first?.height,objectFit:style?.objectFit,order,
-        replyButtons:document.querySelectorAll('#datePage .quick-reply').length,
+        replyButtons:document.querySelectorAll('#datePage .entry-all').length,
         audioPlayers:document.querySelectorAll('#datePage .entry-audio .voice-bubble').length,
         overflow:document.documentElement.scrollWidth-window.innerWidth};
     `);
@@ -113,7 +114,7 @@ async function verifyBrowser(){
     assert.ok(Math.abs(dayResult.width-72)<0.1&&Math.abs(dayResult.height-72)<0.1,'缩略图应为 72x72px: '+JSON.stringify(dayResult));
     assert.equal(dayResult.objectFit,'cover','缩略图应按容器裁切');
     assert.equal(dayResult.overflow,0,'日期页不得横向溢出');
-    assert.ok(dayResult.replyButtons>0,'快捷回应气泡应保留');
+    assert.ok(dayResult.replyButtons>0,'每篇应有全部对话入口');
     assert.ok(dayResult.order.includes('thumb-first')&&dayResult.order.includes('text-first'),'应按 photo_at 保留照片前后位置: '+JSON.stringify(dayResult.order));
 
     // 点缩略图打开该条全文并展示大图。
@@ -163,13 +164,13 @@ async function verifyBrowser(){
     const voiceRow=await cdp.eval(`
       document.querySelector('#home [data-action^="date:"]').click();
       for(let i=0;i<60&&document.querySelector('#datePage').hidden;i++)await new Promise(r=>setTimeout(r,100));
-      const entry=[...document.querySelectorAll('#datePage .voice-entry')].find(el=>el.textContent.includes('照片在前，语音在后'));
-      const thumb=entry?.querySelector('.entry-thumb'),txt=entry?.querySelector('.voice-entry-text'),player=entry?.querySelector('.entry-audio');
+      const entry=[...document.querySelectorAll('#datePage .timeline-entry')].find(el=>el.textContent.includes('照片在前，语音在后'));
+      const thumb=entry?.querySelector('.entry-thumb'),txt=entry?.querySelector('.block-copy'),player=entry?.querySelector('.entry-audio');
       return {found:!!entry,thumbFirst:!!(thumb&&txt&&(thumb.compareDocumentPosition(txt)&Node.DOCUMENT_POSITION_FOLLOWING)),
         thumbButton:thumb?.tagName==='BUTTON',playerBelowThumb:!!(thumb&&player&&(thumb.compareDocumentPosition(player)&Node.DOCUMENT_POSITION_FOLLOWING)),
-        quickReply:!!entry?.querySelector('.quick-reply'),overflow:document.documentElement.scrollWidth-window.innerWidth};
+        allDialog:!!entry?.querySelector('.entry-all'),overflow:document.documentElement.scrollWidth-window.innerWidth};
     `);
-    assert.deepEqual(voiceRow,{found:true,thumbFirst:true,thumbButton:true,playerBelowThumb:true,quickReply:true,overflow:0},'语音+照片条目布局异常: '+JSON.stringify(voiceRow));
+    assert.deepEqual(voiceRow,{found:true,thumbFirst:true,thumbButton:true,playerBelowThumb:true,allDialog:true,overflow:0},'语音+照片条目布局异常: '+JSON.stringify(voiceRow));
     console.log('OK: 390px 日期列表缩略图(72px/cover/photo_at 顺序)/点击进全文/语音+照片布局，均无横向溢出');
   }finally{
     try{ws?.close()}catch{};killTree(browser);server.kill();

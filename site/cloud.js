@@ -101,6 +101,39 @@ window.cloudApi = (() => {
   }
   const voiceSegments=row=>segmentOrder(row).filter(s=>s.kind==='voice')
     .map(({index,position,audio_seconds})=>({index,position,audio_seconds}));
+  // 日期/原文/对话/导出共用同一套有序内容块：数组顺序即创作顺序，不按 position 重排。
+  const orderedSegments=row=>segmentOrder(row)
+    .map(({kind,position,index,audio_seconds})=>({kind,position,index,audio_seconds}));
+  // 日期键按设备本地日历日生成，与前端 day() 使用同一时区口径。
+  const dateKey=stamp=>{const d=new Date(stamp);return Number.isNaN(Date.parse(stamp))?null:d.toLocaleDateString('sv-SE')};
+  function activityOf(entries,notes){
+    const byDate=new Map();
+    const bump=(rows,field)=>{for(const row of rows){const key=dateKey(row.stamp);if(!key)continue;const value=byDate.get(key)||{date:key,entries:0,notes:0};value[field]++;byDate.set(key,value)}};
+    bump(entries,'entries');bump(notes,'notes');
+    return [...byDate.values()];
+  }
+  // 日期时间线的有序预览块：文字按片段位置切片后各自做 100 字摘要，换行不拆块。
+  function previewBlocks(row){
+    const body=row.body||'',parts=orderedSegments(row),blocks=[];let cursor=0;
+    const pushText=(value,a,b)=>{if(value&&value.trim())blocks.push({kind:'text',preview:previewOf(value),truncated:!shortText(value),start:a,end:b})};
+    for(const s of parts){
+      const pos=Math.max(cursor,Math.min(body.length,Number(s.position)||0));
+      if(pos>cursor){pushText(body.slice(cursor,pos),cursor,pos);cursor=pos}
+      if(s.kind==='photo')blocks.push({kind:'photo'});
+      else if(s.kind==='voice')blocks.push({kind:'voice',index:s.index,audio_seconds:s.audio_seconds});
+    }
+    if(cursor<body.length)pushText(body.slice(cursor),cursor,body.length);
+    return blocks;
+  }
+  function threadsOf(rows){
+    const byTarget=new Map();
+    for(const row of rows){
+      const target=row.target||'text',key=[row.entry,target,row.start,row.end,row.photo_at??''].join(':');
+      const value=byTarget.get(key)||{entry:row.entry,start:row.start,end:row.end,target,photo_at:row.photo_at??null,count:0};
+      value.count++;byTarget.set(key,value);
+    }
+    return [...byTarget.values()];
+  }
   async function safeSigned(path){try{return await signedUrl('voices',path)}catch{return null}}
   async function entrySegments(row){
     const parts=[];
@@ -226,23 +259,16 @@ window.cloudApi = (() => {
         try{await request('/rest/v1/entries?select=segments&limit=0');segmentsReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
       }
-      const [archive,latestRows,replies]=await Promise.all([
+      // 首页只取紧凑归档与对方按日写作/回复数；日期、全文、对话按需加载。
+      // 常驻按日对方数：只统计另一个账户，不维护任何查看时间戳或逐条已读状态。
+      const [archive,otherEntries,otherNotes]=await Promise.all([
         table('entries','select=id,stamp&order=stamp.desc,id.desc'),
-        table('entries','select=id,author,stamp,body,audio_seconds'+(segmentsReady?',segments':'')+'&author=eq.'+other+'&order=stamp.desc,id.desc&limit=1'),
-        table('notes','select=*,entries(body,stamp,photo_at)&author=eq.'+other+'&order=id.desc&limit=60')
+        table('entries','select=stamp&author=eq.'+other),
+        table('notes','select=stamp&author=eq.'+other)
       ]);
-      const seen=new Set();
-      const recent=replies.filter(n=>{
-        const key=[n.entry,n.target||'text',n.start,n.end].join(':');
-        if(seen.has(key))return false;
-        seen.add(key);return true;
-      }).slice(0,3).map(n=>({...n,quote:n.target==='photo'?'照片':n.entries.body.slice(n.start,n.end)||'这条语音',written:n.entries.stamp}));
-      const latestRow=latestRows[0];
-      const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,audio_seconds:latestRow.audio_seconds,
-        voice_count:(latestRow.segments?.length||0)+(latestRow.audio_seconds?1:0),
-        preview:previewOf(latestRow.body),preview_truncated:!shortText(latestRow.body)}:null;
       return {
-        who, recent, latest, voiceReady, entryVoiceReady, photoNotesReady, segmentsReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
+        who, voiceReady, entryVoiceReady, photoNotesReady, segmentsReady, activity:activityOf(otherEntries,otherNotes),
+        first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
         archive
       };
     }
@@ -250,12 +276,16 @@ window.cloudApi = (() => {
       const id=Number(routeOf(path).split('/')[2]),q=paramsOf(path);
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds((await table('entries','id=eq.'+id+'&select=stamp'))[0]?.stamp);
       const rows=await table('entries','select=id,author,stamp,body,photo,photo_at,audio_seconds,audio_path'+(segmentsReady?',segments':'')+'&stamp=gte.'+encodeURIComponent(from)+'&stamp=lt.'+encodeURIComponent(to)+'&order=stamp.asc,id.asc');
-      const notes=rows.length?await table('notes','select=entry&entry=in.('+rows.map(r=>r.id).join(',')+')'):[];
+      const notes=rows.length?await table('notes','select=entry,start,end,target,photo_at&entry=in.('+rows.map(r=>r.id).join(',')+')'):[];
+      const threads=threadsOf(notes);
       const counts=new Map();for(const n of notes)counts.set(n.entry,(counts.get(n.entry)||0)+1);
       return {from,to,entries:await Promise.all(rows.map(async({body,audio_path,segments,...item})=>({...item,
         audio_seconds:item.audio_seconds??segmentOrder({body,audio_path,segments}).filter(s=>s.kind==='voice')[0]?.audio_seconds??null,
         voice_segments:voiceSegments({body,audio_path,segments}),
-        photo:item.photo?await photoUrl(item.photo):null,reply_count:counts.get(item.id)||0,
+        segments:orderedSegments({body,audio_path,segments,photo:item.photo,photo_at:item.photo_at}),
+        blocks:previewBlocks({body,audio_path,segments,photo:item.photo,photo_at:item.photo_at}),
+        threads:threads.filter(t=>t.entry===item.id),
+        photo:item.photo?await photoUrl(item.photo):null,reply_count:(counts.get(item.id)||0),
         preview:previewOf(body),preview_truncated:!shortText(body)})))};
     }
     if(/^\/entry-voice\/\d+(?:\/\d+)?$/.test(routeOf(path))){
