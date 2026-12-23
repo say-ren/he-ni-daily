@@ -65,75 +65,82 @@ const stub=`
     return !!document.querySelector('#home');
   `);
 
-  // 1. 打开写日记页：未点录音前不申请权限，发送按钮禁用。
+  // 1. 打开写日记页：未点录音前不申请权限，发表禁用。
   const idle=await cdp.eval(`
     document.querySelector('#home nav [data-action=compose]').click();
-    for(let i=0;i<60&&!document.querySelector('#compose #entryVoiceComposer .voice-record');i++)await new Promise(r=>setTimeout(r,100));
-    const box=document.querySelector('#entryVoiceComposer');
-    return {micCalls:window.__micCalls,state:box.dataset.state,hint:box.querySelector('.voice-hint').textContent,
-      title:box.querySelector('.voice-record span').textContent,publishDisabled:document.querySelector('#compose [data-action=publish]').disabled,
-      preview:!!box.querySelector('.voice-preview'),overflow:document.documentElement.scrollWidth-window.innerWidth};
+    for(let i=0;i<60&&!document.querySelector('#composeBlocks .block-text');i++)await new Promise(r=>setTimeout(r,100));
+    return {micCalls:window.__micCalls,blocks:[...document.querySelectorAll('#composeBlocks>*')].map(e=>e.className),
+      label:document.querySelector('#addVoice span').textContent,
+      publishDisabled:document.querySelector('#compose [data-action=publish]').disabled,
+      overflow:document.documentElement.scrollWidth-window.innerWidth};
   `);
-  assert.deepEqual(idle,{micCalls:0,state:'idle',hint:'最长 2 分钟 · 录完可试听',title:'录一段语音',publishDisabled:true,preview:false,overflow:0},'初始语音状态异常: '+JSON.stringify(idle));
+  assert.deepEqual(idle,{micCalls:0,blocks:['block-text'],label:'录一段语音',publishDisabled:true,overflow:0},'初始编辑页异常: '+JSON.stringify(idle));
 
-  // 2. 点录音 → 录音中；再点结束 → 本机草稿 + 试听播放器 + 重录/移除，未上传。
+  // 2. 录音确认 → 语音片段进入编辑页并可试听；重录/移除齐全；本机草稿保留，尚未上传。
   const preview=await cdp.eval(`
     let uploads=0;const orig=window.fetch;
     window.fetch=(...args)=>{const url=typeof args[0]==='string'?args[0]:args[0].url;if(args[1]?.method==='POST'&&(url==='/entries'||url==='/notes'))uploads++;return orig(...args)};
-    const box=document.querySelector('#entryVoiceComposer');
-    box.querySelector('.voice-record').click();
-    for(let i=0;i<40&&box.dataset.state!=='recording';i++)await new Promise(r=>setTimeout(r,50));
-    const recording={micCalls:window.__micCalls,state:box.dataset.state,hint:box.querySelector('.voice-hint').textContent,
-      title:box.querySelector('.voice-record span').textContent,publishDisabled:document.querySelector('#compose [data-action=publish]').disabled};
-    box.querySelector('.voice-record').click();
-    for(let i=0;i<60&&box.dataset.state!=='preview';i++)await new Promise(r=>setTimeout(r,50));
-    const draft=await window.diaryDrafts.read('voice-entry-A');
-    return {recording,previewState:box.dataset.state,hint:box.querySelector('.voice-hint').textContent,
-      title:box.querySelector('.voice-record span').textContent,player:!!box.querySelector('.voice-preview .voice-bubble'),
-      duration:box.querySelector('.voice-preview .voice-duration')?.textContent,
-      remove:!!box.querySelector('.voice-preview button[aria-label="移除语音"]'),
-      draftSaved:!!draft?.voice?.audio,uploads,publishDisabled:document.querySelector('#compose [data-action=publish]').disabled,
+    document.querySelector('#addVoice').click();
+    for(let i=0;i<60&&document.querySelector('.voice-recorder')?.dataset.state!=='recording';i++)await new Promise(r=>setTimeout(r,50));
+    const recording={micCalls:window.__micCalls,hint:document.querySelector('.voice-hint').textContent,
+      publishDisabled:document.querySelector('#compose [data-action=publish]').disabled};
+    document.querySelector('.voice-recorder .voice-record').click();
+    for(let i=0;i<60&&!document.querySelector('#composeBlocks .block-voice');i++)await new Promise(r=>setTimeout(r,50));
+    const box=document.querySelector('#composeBlocks .block-voice');
+    const draft=await window.diaryDrafts.read('journal-draft-A');
+    window.fetch=orig;
+    return {recording,blocks:[...document.querySelectorAll('#composeBlocks>*')].map(e=>e.className),
+      player:!!box.querySelector('.voice-bubble'),duration:box.querySelector('.voice-duration')?.textContent,
+      again:box.querySelector('.block-actions button:first-child')?.textContent,
+      remove:box.querySelector('.block-actions button:last-child')?.textContent,
+      draftSaved:!!draft?.blocks?.some(b=>b.type==='voice'),uploads,
+      publishDisabled:document.querySelector('#compose [data-action=publish]').disabled,
       overflow:document.documentElement.scrollWidth-window.innerWidth};
   `);
-  assert.deepEqual(preview.recording,{micCalls:1,state:'recording',hint:'正在录音',title:'结束录音',publishDisabled:true},'录音中状态异常: '+JSON.stringify(preview.recording));
-  assert.deepEqual({previewState:preview.previewState,hint:preview.hint,title:preview.title,player:preview.player,duration:preview.duration,remove:preview.remove,draftSaved:preview.draftSaved,uploads:preview.uploads,publishDisabled:preview.publishDisabled,overflow:preview.overflow},
-    {previewState:'preview',hint:'录好了，试听后再发送',title:'重新录音',player:true,duration:'0:01',remove:true,draftSaved:true,uploads:0,publishDisabled:false,overflow:0},'试听态异常: '+JSON.stringify(preview));
-
-  // 3. 手机窄屏 + 键盘弹起：操作入口可用、无横向溢出。
+  assert.deepEqual(preview.recording,{micCalls:1,hint:'正在录音',publishDisabled:true},'录音中状态异常: '+JSON.stringify(preview.recording));
+  assert.deepEqual({blocks:preview.blocks,player:preview.player,duration:preview.duration,again:preview.again,remove:preview.remove,
+    draftSaved:preview.draftSaved,uploads:preview.uploads,publishDisabled:preview.publishDisabled,overflow:preview.overflow},
+    {blocks:['block-text','block-voice','block-text'],player:true,duration:'0:01',again:'重录',remove:'移除',
+      draftSaved:true,uploads:0,publishDisabled:false,overflow:0},'语音片段试听态异常: '+JSON.stringify(preview));
+  // 3. 手机窄屏 + 键盘弹起：片段操作入口可用、无横向溢出。
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:520,deviceScaleFactor:2,mobile:true});
   const keyboard=await cdp.eval(`
     document.querySelector('#app').classList.add('keyboard-open');
-    const box=document.querySelector('#entryVoiceComposer');
-    const rec=box.querySelector('.voice-record').getBoundingClientRect();
-    const rm=box.querySelector('.voice-preview button[aria-label="移除语音"]').getBoundingClientRect();
-    return {overflow:document.documentElement.scrollWidth-window.innerWidth,recordWidth:rec.width,removeWidth:rm.width,
+    const buttons=[...document.querySelectorAll('#composeBlocks .block-actions button')].map(b=>b.getBoundingClientRect().height);
+    return {overflow:document.documentElement.scrollWidth-window.innerWidth,buttons,
       navHidden:getComputedStyle(document.querySelector('.bottom-nav')).display==='none',
       scrollable:document.querySelector('#compose .scroll').scrollHeight>document.querySelector('#compose .scroll').clientHeight};
   `);
   assert.equal(keyboard.overflow,0,'键盘弹起时不得横向溢出: '+JSON.stringify(keyboard));
-  assert.ok(keyboard.recordWidth>=44&&keyboard.removeWidth>=36,'触控入口尺寸应足够: '+JSON.stringify(keyboard));
+  assert.ok(keyboard.buttons.length===2&&keyboard.buttons.every(h=>h>=40),'重录/移除触控范围: '+JSON.stringify(keyboard));
   assert.equal(keyboard.navHidden,true,'键盘弹起时底部导航应隐藏');
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
   await cdp.eval(`document.querySelector('#app').classList.remove('keyboard-open')`);
 
-  // 4. 移除语音 → 草稿清除，回到 idle；重新录音 → 再次进入试听态。
-  const removeAndRerecord=await cdp.eval(`
-    const box=document.querySelector('#entryVoiceComposer');
-    box.querySelector('.voice-preview button[aria-label="移除语音"]').click();
-    for(let i=0;i<40&&box.dataset.state!=='idle';i++)await new Promise(r=>setTimeout(r,50));
-    const afterRemove={state:box.dataset.state,draft:!!(await window.diaryDrafts.read('voice-entry-A'))?.voice,preview:!!box.querySelector('.voice-preview')};
-    box.querySelector('.voice-record').click();
-    for(let i=0;i<40&&box.dataset.state!=='recording';i++)await new Promise(r=>setTimeout(r,50));
-    box.querySelector('.voice-record').click();
-    for(let i=0;i<60&&box.dataset.state!=='preview';i++)await new Promise(r=>setTimeout(r,50));
-    return {afterRemove,micCalls:window.__micCalls,state:box.dataset.state,draft:!!(await window.diaryDrafts.read('voice-entry-A'))?.voice};
+  // 4. 重录替换原片段、移除只删该片段、重新录音恢复片段。
+  const edit=await cdp.eval(`
+    document.querySelector('#composeBlocks .block-voice .block-actions button:first-child').click();
+    for(let i=0;i<60&&document.querySelector('.voice-recorder')?.dataset.state!=='recording';i++)await new Promise(r=>setTimeout(r,50));
+    document.querySelector('.voice-recorder .voice-record').click();
+    for(let i=0;i<60&&!document.querySelector('#composeBlocks .block-voice');i++)await new Promise(r=>setTimeout(r,50));
+    const afterAgain={voices:document.querySelectorAll('#composeBlocks .block-voice').length,micCalls:window.__micCalls};
+    document.querySelector('#composeBlocks .block-voice .block-actions button:last-child').click();
+    for(let i=0;i<40&&document.querySelectorAll('#composeBlocks .block-voice').length;i++)await new Promise(r=>setTimeout(r,50));
+    const afterRemove={voices:document.querySelectorAll('#composeBlocks .block-voice').length,
+      draft:(await window.diaryDrafts.read('journal-draft-A'))?.blocks?.filter(b=>b.type==='voice').length||0};
+    document.querySelector('#addVoice').click();
+    for(let i=0;i<60&&document.querySelector('.voice-recorder')?.dataset.state!=='recording';i++)await new Promise(r=>setTimeout(r,50));
+    document.querySelector('.voice-recorder .voice-record').click();
+    for(let i=0;i<60&&!document.querySelector('#composeBlocks .block-voice');i++)await new Promise(r=>setTimeout(r,50));
+    return {afterAgain,afterRemove,voices:document.querySelectorAll('#composeBlocks .block-voice').length};
   `);
-  assert.deepEqual(removeAndRerecord.afterRemove,{state:'idle',draft:false,preview:false},'移除语音应清掉草稿');
-  assert.deepEqual({micCalls:removeAndRerecord.micCalls,state:removeAndRerecord.state,draft:removeAndRerecord.draft},{micCalls:2,state:'preview',draft:true},'重新录音状态异常');
+  assert.deepEqual(edit.afterAgain,{voices:1,micCalls:2},'重录应替换原片段而不是新增: '+JSON.stringify(edit));
+  assert.deepEqual(edit.afterRemove,{voices:0,draft:0},'移除应只删该片段');
+  assert.equal(edit.voices,1,'重新录音应恢复一个片段');
 
-  // 5. 发表失败 → 正文与语音草稿都保留；重试成功 → 仅一条记录且语音草稿清除。
+  // 5. 发表失败 → 正文与语音片段都保留；重试成功 → 仅一条记录、片段写入、草稿清除。
   const retry=await cdp.eval(`
-    const body=document.querySelector('#body');body.value='语音试听后发送实测';body.dispatchEvent(new Event('input'));
+    const body=document.querySelector('#composeBlocks .block-text');body.value='语音片段试听后发送实测';body.dispatchEvent(new Event('input'));
     const original=window.fetch;let posts=0;
     window.fetch=(...args)=>{
       const url=typeof args[0]==='string'?args[0]:args[0].url;
@@ -144,8 +151,9 @@ const stub=`
     document.querySelector('#compose [data-action=publish]').click();
     for(let i=0;i<60&&document.querySelector('#composeFeedback').dataset.state!=='error';i++)await new Promise(r=>setTimeout(r,100));
     const failed={state:document.querySelector('#composeFeedback').dataset.state,body:body.value,
-      voiceDraft:!!(await window.diaryDrafts.read('voice-entry-A'))?.voice,
-      preview:!!document.querySelector('#entryVoiceComposer .voice-preview'),retryButton:!!document.querySelector('#composeFeedback button')};
+      voices:document.querySelectorAll('#composeBlocks .block-voice').length,
+      draft:!!(await window.diaryDrafts.read('journal-draft-A'))?.blocks?.length,
+      retryButton:!!document.querySelector('#composeFeedback button')};
     document.querySelector('#composeFeedback button').click();
     for(let i=0;i<80&&document.querySelector('#home').hidden;i++)await new Promise(r=>setTimeout(r,100));
     window.fetch=original;
@@ -153,12 +161,13 @@ const stub=`
     const d=new Date(feed.archive[0].stamp),s=new Date(d.getFullYear(),d.getMonth(),d.getDate());
     const q='?from='+encodeURIComponent(s.toISOString())+'&to='+encodeURIComponent(new Date(s.getTime()+86400000).toISOString());
     const day=await(await fetch('/date/'+feed.archive[0].id+q)).json();
-    const matches=day.entries.filter(e=>e.preview==='语音试听后发送实测');
+    const matches=day.entries.filter(e=>e.preview==='语音片段试听后发送实测');
     const detail=matches.length?await(await fetch('/entries/'+matches[0].id)).json():null;
-    return {failed,posts,count:matches.length,hasAudio:!!detail?.entry?.audio,voiceDraftCleared:!(await window.diaryDrafts.read('voice-entry-A'))?.voice};
+    return {failed,posts,count:matches.length,voices:detail?.entry?.segments?.filter(s=>s.kind==='voice').length||0,
+      draftCleared:!(await window.diaryDrafts.read('journal-draft-A'))?.blocks?.length};
   `);
-  assert.deepEqual(retry.failed,{state:'error',body:'语音试听后发送实测',voiceDraft:true,preview:true,retryButton:true},'失败时草稿未保留: '+JSON.stringify(retry.failed));
-  assert.deepEqual({count:retry.count,hasAudio:retry.hasAudio,voiceDraftCleared:retry.voiceDraftCleared},{count:1,hasAudio:true,voiceDraftCleared:true},'重试结果异常: '+JSON.stringify(retry));
+  assert.deepEqual(retry.failed,{state:'error',body:'语音片段试听后发送实测',voices:1,draft:true,retryButton:true},'失败时片段未保留: '+JSON.stringify(retry.failed));
+  assert.deepEqual({count:retry.count,voices:retry.voices,draftCleared:retry.draftCleared},{count:1,voices:1,draftCleared:true},'重试结果异常: '+JSON.stringify(retry));
 
   // 6. 回应语音同样显示试听态、时长、重录与移除；麦克风只在点录音后申请。
   const replyVoice=await cdp.eval(`

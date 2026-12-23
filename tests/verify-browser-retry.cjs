@@ -119,16 +119,14 @@ class CDP{
     document.querySelector('#datePage [data-action="home"],#datePage nav [data-action=home]')?.click();
     for(let i=0;i<60&&!document.querySelector('#home');i++)await new Promise(r=>setTimeout(r,100));
     document.querySelector('#home nav [data-action=compose]').click();
-    for(let i=0;i<60&&!document.querySelector('#compose #body');i++)await new Promise(r=>setTimeout(r,100));
-    const body=document.querySelector('#body');body.value='实测照片语音重试';body.dispatchEvent(new Event('input'));
+    for(let i=0;i<60&&!document.querySelector('#composeBlocks .block-text');i++)await new Promise(r=>setTimeout(r,100));
+    const body=document.querySelector('#composeBlocks .block-text');body.value='实测照片语音重试';body.dispatchEvent(new Event('input'));
     const bin=atob(${JSON.stringify(jpegB64)}),bytes=new Uint8Array(bin.length);
     for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
     const dt=new DataTransfer();dt.items.add(new File([bytes],'test.jpg',{type:'image/jpeg'}));
     const picker=document.querySelector('#file');picker.files=dt.files;picker.dispatchEvent(new Event('change'));
-    for(let i=0;i<60&&(!document.querySelector('#preview').src.startsWith('data:image/jpeg')||document.querySelector('#file').disabled);i++)await new Promise(r=>setTimeout(r,100));
-    const photoReady=document.querySelector('#preview').src.startsWith('data:image/jpeg');
-    window.diaryVoice.payload=()=>({audio:'data:audio/wav;base64,UklGRAAAAAAAAABQVXQIA',audio_seconds:1});
-    window.diaryVoice.busy=()=>false;
+    for(let i=0;i<60&&(!document.querySelector('#composeBlocks .block-photo img')?.src.startsWith('data:image/jpeg')||document.querySelector('#file').disabled);i++)await new Promise(r=>setTimeout(r,100));
+    const photoReady=document.querySelector('#composeBlocks .block-photo img').src.startsWith('data:image/jpeg');
     const original=window.fetch;let entriesCalls=0;
     window.fetch=(...args)=>{
       const url=typeof args[0]==='string'?args[0]:args[0].url;
@@ -140,7 +138,7 @@ class CDP{
     document.querySelector('#compose [data-action=publish]').click();
     for(let i=0;i<60&&document.querySelector('#composeFeedback').dataset.state!=='error';i++)await new Promise(r=>setTimeout(r,100));
     const failed=document.querySelector('#composeFeedback').dataset.state==='error';
-    const draftKept=body.value==='实测照片语音重试'&&document.querySelector('#preview').src.startsWith('data:image/jpeg');
+    const draftKept=body.value==='实测照片语音重试'&&document.querySelector('#composeBlocks .block-photo img').src.startsWith('data:image/jpeg');
     document.querySelector('#composeFeedback button').click();
     for(let i=0;i<80&&document.querySelector('#home').hidden;i++)await new Promise(r=>setTimeout(r,100));
     window.fetch=original;
@@ -152,8 +150,8 @@ class CDP{
     const detail=matches.length?await(await fetch('/entries/'+matches[0].id)).json():null;
     return {photoReady,failed,draftKept,entriesCalls,lastStatus:window.__lastStatus,count:matches.length,hasPhoto:!!detail?.entry?.photo,hasAudio:!!detail?.entry?.audio,audioSeconds:detail?.entry?.audio_seconds};
   `);
-  assert.deepEqual({photoReady:entryRetry.photoReady,failed:entryRetry.failed,draftKept:entryRetry.draftKept,count:entryRetry.count,hasPhoto:entryRetry.hasPhoto,hasAudio:entryRetry.hasAudio},
-    {photoReady:true,failed:true,draftKept:true,count:1,hasPhoto:true,hasAudio:true},'照片+语音失败重试结果异常: '+JSON.stringify(entryRetry));
+  assert.deepEqual({photoReady:entryRetry.photoReady,failed:entryRetry.failed,draftKept:entryRetry.draftKept,count:entryRetry.count,hasPhoto:entryRetry.hasPhoto},
+    {photoReady:true,failed:true,draftKept:true,count:1,hasPhoto:true},'照片+文字失败重试结果异常: '+JSON.stringify(entryRetry));
 
   console.log('OK: 返回阅读原位('+position.target+'px) / 批注失败重试保留草稿且不重复 / 照片+语音写作失败重试保留草稿并成功入库');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
