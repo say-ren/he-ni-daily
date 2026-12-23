@@ -46,7 +46,7 @@ h3{font-size:var(--size);font-weight:500}
 .latest-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;margin-bottom:8px}
 .latest-head b{font-size:12px;font-weight:500;color:var(--accent)}
 .latest-head small{font-size:12px}
-.excerpt{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line;overflow-wrap:anywhere}
+.excerpt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line;overflow-wrap:anywhere}
 .short{white-space:pre-wrap;overflow-wrap:anywhere}
 .latest-entry .excerpt{font-size:var(--size);line-height:1.7}
 .reply-area{background:var(--soft);border:1px solid transparent;border-radius:12px;padding:12px 16px}
@@ -194,7 +194,8 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 [data-state=recording] .voice-record{background:var(--accent);color:white;padding-inline:16px}
 .voice-error:empty{display:none}
 .voice-slot{max-width:100%}
-.voice-bubble{display:block;width:228px;max-width:100%;min-width:0;padding:0;background:var(--surface);color:var(--accent);border:1px solid var(--line);border-radius:12px 12px 12px 4px}
+/* 宽度按秒数连续线性变化：120px + (秒数-1)*4px，上限为内容区 78%，不按 5 秒分档。 */
+.voice-bubble{--voice-width:min(78%,calc(120px + max(0px,(var(--voice-seconds,1) - 1) * 4px)));display:block;width:var(--voice-width);max-width:100%;min-width:0;padding:0;background:var(--surface);color:var(--accent);border:1px solid var(--line);border-radius:12px 12px 12px 4px}
 .mine .voice-bubble{background:var(--own);border-color:transparent;border-radius:12px 12px 4px 12px}
 .voice-toggle{display:flex;width:100%;min-width:0;min-height:52px;gap:12px;padding:8px 12px;color:inherit;border-radius:inherit}
 .voice-symbol{display:flex;align-items:center;justify-content:center;flex-shrink:0;width:28px;height:28px;border-radius:50%;background:var(--soft)}
@@ -207,7 +208,8 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .voice-bubble audio{display:none}
 .voice-bubble[data-state=loading] .voice-symbol .icon{display:none}
 .voice-bubble[data-state=loading] .voice-symbol:before{content:"";width:12px;height:12px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
-.entry-audio .voice-bubble{width:100%}.entry-audio .voice-toggle{gap:8px;padding:8px}
+.entry-audio{min-width:0}.entry-audio .voice-toggle{gap:8px;padding:8px}
+.msg .voice-slot{width:100%}
 #entryAudio:not(:empty){margin:20px 0}
 .enter{animation:page-enter .24s var(--ease)}
 #thread.enter{animation:sheet-enter .28s var(--ease)}
@@ -251,9 +253,36 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .compose-blocks>.block-text{min-height:58px;padding:8px 0}
 .compose-blocks>.block-photo{margin:12px 0}
 .compose-blocks>.block-voice,.compose-blocks>.voice-recorder{margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
-.compose-blocks .voice-slot .voice-bubble{width:100%}
+.compose-blocks .voice-slot .voice-bubble{width:var(--voice-width)}
 .block-actions{display:flex;gap:8px;margin-top:10px}
 .block-actions button{min-height:40px;padding:8px 12px;font-size:13px;background:var(--surface);border:1px solid var(--line)}
 .segment-audio{margin:14px 0}
-.segment-audio .voice-bubble{width:100%}
+.segment-audio .voice-bubble{width:var(--voice-width)}
 @media(max-width:360px){.compose-blocks>.block-voice,.compose-blocks>.voice-recorder{padding:10px}.block-actions button{flex:1 1 auto}}
+
+/* 时间线与内容展示统一：日期归档为唯一主入口，内容块按创作顺序紧凑排列。 */
+.date-link{grid-template-columns:40px minmax(0,1fr) max-content 12px}
+.date-link strong{grid-row:1/3}
+.date-link .date-main{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.date-link .date-activity{grid-column:2/4;grid-row:2;align-self:start;font-size:12px;color:var(--accent);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.archive-head{margin-top:20px}
+.timeline-entry{padding:20px 0;border-bottom:1px solid var(--line)}
+.timeline-meta{display:flex;align-items:baseline;gap:10px;margin-bottom:8px}
+.timeline-meta small{font-size:12px}
+.timeline-blocks{display:flex;flex-direction:column;gap:8px;min-width:0}
+.content-block{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.text-block .block-copy{flex:1 1 auto;min-width:0;min-height:0;display:block;padding:0;border:0;border-radius:0;text-align:left;color:var(--ink);font-size:var(--size);line-height:1.7}
+.block-copy.short{white-space:pre-wrap;overflow-wrap:anywhere}
+.block-copy.excerpt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line;overflow-wrap:anywhere}
+.expand-copy,.entry-all{flex:none;min-height:36px;padding:4px 8px;font-size:12px;color:var(--accent)}
+.photo-block-list .entry-thumb{margin:0}
+.voice-block .entry-audio{flex:1 1 auto}
+.block-bubble{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-width:36px;min-height:36px;padding:4px 8px;border:0;border-radius:8px;background:var(--soft);color:var(--accent);font:500 12px/1.2 var(--face)}
+.block-bubble:before{content:"";display:inline-block;width:14px;height:11px;border:1.5px solid currentColor;border-radius:4px 4px 4px 0}
+.timeline-tail{display:flex;align-items:center;justify-content:flex-end;gap:4px;margin-top:10px}
+.photo-block>.bubble{display:flex;margin:8px auto 0}
+#thread .quote.voice-quote{display:flex;flex-direction:column;align-items:stretch;gap:6px;white-space:normal}
+#thread .quote.voice-quote #quoteVoice{max-width:100%}
+#thread .quote.whole-quote{display:flex;flex-direction:column;gap:4px}
+@media(max-width:600px){.date-link{grid-template-columns:32px minmax(0,1fr) max-content 8px;gap:8px}.timeline-entry{padding:16px 0}.date-link .date-activity{font-size:11px}}
+@media(max-width:360px){.content-block{gap:6px}.expand-copy,.entry-all{padding-inline:4px}}

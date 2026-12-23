@@ -19,6 +19,8 @@ window.voicePlayer=(()=>{
   }
   function create({src,seconds,label='语音',load}){
     const box=document.createElement('div');box.className='voice-bubble';box.dataset.state='idle';
+    // 时长连续线性映射到宽度（含播放按钮与时长文字）；上限由 CSS 按内容区 78% 约束。
+    box.style.setProperty('--voice-seconds',String(Math.max(1,Math.ceil(Number(seconds)||1))));
     const button=document.createElement('button');button.type='button';button.className='voice-toggle';
     const symbol=document.createElement('span');symbol.className='voice-symbol';symbol.setAttribute('aria-hidden','true');
     const wave=document.createElement('span');wave.className='voice-wave';wave.setAttribute('aria-hidden','true');
