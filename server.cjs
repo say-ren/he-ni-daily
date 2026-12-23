@@ -141,16 +141,7 @@ const server=http.createServer(async(req,res)=>{
       sessions.delete(token);res.setHeader('Set-Cookie','session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');return json(res,200,{});
     }
     if(!post && req.method==='GET' && route==='/entries'){
-      const other=who==='A'?'B':'A';
-      const recent=db.prepare(`
-        SELECT n.entry,n.start,n.end,n.target,n.photo_at,n.body,n.stamp,n.audio_seconds,e.body AS original,e.stamp AS written
-        FROM notes n JOIN entries e ON e.id=n.entry
-        WHERE n.author=? AND n.id IN (SELECT max(id) FROM notes WHERE author=? GROUP BY entry,start,end,target)
-        ORDER BY n.id DESC LIMIT 3`).all(other,other).map(({original,...item})=>({...item,
-          quote:item.target==='photo'?'照片':original.slice(item.start,item.end)||'这条语音'}));
-      const latestRow=db.prepare('SELECT id,author,stamp,body,audio_seconds,(SELECT count(*) FROM json_each(segments)) AS segment_count FROM entries WHERE author=? ORDER BY stamp DESC,id DESC LIMIT 1').get(other);
-      const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,preview:previewOf(latestRow.body),preview_truncated:truncatedOf(latestRow.body),audio_seconds:latestRow.audio_seconds,voice_count:(latestRow.segment_count||0)+(latestRow.audio_seconds?1:0)}:null;
-      return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,segmentsReady:true,
+      return json(res,200,{who,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,segmentsReady:true,
         activity:activityOf(who),
         first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
         archive:db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all()});
