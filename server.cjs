@@ -26,14 +26,6 @@ db.exec('CREATE TABLE IF NOT EXISTS additions(id INTEGER PRIMARY KEY,entry INTEG
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
 for(const [column,type] of [['target',"TEXT NOT NULL DEFAULT 'text'"],['photo_at','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name===column))db.exec('ALTER TABLE entries ADD COLUMN '+column+' '+type);
-// 云端草稿的本地对照：独立表，未发布内容不写入 entries/notes；仅作者本人可见。
-db.exec(`CREATE TABLE IF NOT EXISTS drafts(
-  id INTEGER PRIMARY KEY, author TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('entry','note')),
-  body TEXT NOT NULL DEFAULT '', audio TEXT, audio_seconds INTEGER, photo TEXT, photo_position INTEGER,
-  entry INTEGER, start INTEGER, "end" INTEGER, target TEXT NOT NULL DEFAULT 'text', photo_at INTEGER,
-  client_id TEXT NOT NULL, stamp TEXT NOT NULL, created TEXT NOT NULL,
-  UNIQUE(author,client_id));
-CREATE INDEX IF NOT EXISTS drafts_author_created ON drafts(author,created DESC,id DESC)`);
 const sessions = new Map();
 function json(res, status, value) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'});
@@ -59,41 +51,6 @@ function audioFields(data){
   const audio=data.audio||null,seconds=data.audio_seconds||null;
   if(audio&&(typeof audio!=='string'||!/^data:audio\/(webm|mp4|ogg|wav|x-wav)(;codecs=[^;,]+)?;base64,[A-Za-z0-9+/]+=*$/.test(audio)||Buffer.from(audio.split(',')[1],'base64').length>4000000||!Number.isInteger(seconds)||seconds<1||seconds>120))fail(400,'语音格式或长度无效');
   return {audio,seconds:audio?seconds:null};
-}
-const draftSelect='SELECT * FROM drafts';
-function ownDraft(id,who,kind){
-  if(!Number.isSafeInteger(id))fail(400,'草稿标识无效');
-  const row=db.prepare(draftSelect+' WHERE id=? AND author=?').get(id,who);
-  if(!row)fail(404,'草稿不存在');
-  if(kind&&row.kind!==kind)fail(400,'草稿类型不符');
-  return row;
-}
-function draftFields(data){
-  if(data.kind!=='entry'&&data.kind!=='note')fail(400,'草稿类型无效');
-  const body=typeof data.body==='string'?data.body:'';
-  if(body.length>50000)fail(400,'草稿内容过长');
-  const {audio,seconds}=audioFields(data);
-  const photo=data.photo||null;
-  if(photo&&(typeof photo!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(photo)))fail(400,'照片格式无效');
-  const stamp=requestStamp(data);
-  let entry=null,start=null,end=null,target='text',photoAt=null,position=null;
-  if(data.kind==='note'){
-    if(![data.entry,data.start,data.end].every(Number.isSafeInteger))fail(400,'回应位置无效');
-    if(data.target!==undefined&&data.target!=='photo'&&data.target!=='text')fail(400,'回应目标无效');
-    target=data.target==='photo'?'photo':'text';
-    entry=data.entry;start=data.start;end=data.end;
-    const row=db.prepare('SELECT body,audio,photo,photo_at FROM entries WHERE id=?').get(entry);
-    if(!row)fail(400,'记录不存在');
-    if(target==='photo'){
-      if(!row.photo||start!==0||end!==0||!Number.isSafeInteger(data.photo_at)||data.photo_at!==(row.photo_at??0))fail(400,'照片回应目标无效');
-      photoAt=data.photo_at;
-    }else if(start<0||end<start||end===start&&!(start===0&&row.audio)||end>row.body.length)fail(400,'原文位置无效');
-  }else{
-    if(photo&&Number.isSafeInteger(data.photoAt))position=Math.max(0,Math.min(body.length,data.photoAt));
-    if(photo&&position===null)position=body.length;
-  }
-  return {kind:data.kind,body,audio,audio_seconds:seconds,photo,photo_position:position,
-    entry,start,end,target,photo_at:photoAt,stamp};
 }
 function clean(value,max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(400,'内容为空或过长');
@@ -130,7 +87,7 @@ const server=http.createServer(async(req,res)=>{
     if(!who) fail(401,'请登录');
     if(req.method==='GET' && route==='/export'){
       res.setHeader('Content-Disposition','attachment; filename="journal-backup.json"');
-      return json(res,200,{version:1,exported:new Date().toISOString(),entries:db.prepare('SELECT * FROM entries ORDER BY id').all(),notes:db.prepare('SELECT * FROM notes ORDER BY id').all(),additions:db.prepare('SELECT * FROM additions ORDER BY id').all(),drafts:db.prepare('SELECT * FROM drafts WHERE author=? ORDER BY id').all(who)});
+      return json(res,200,{version:1,exported:new Date().toISOString(),entries:db.prepare('SELECT * FROM entries ORDER BY id').all(),notes:db.prepare('SELECT * FROM notes ORDER BY id').all(),additions:db.prepare('SELECT * FROM additions ORDER BY id').all()});
     }
     if(post && route==='/logout'){
       sessions.delete(token);res.setHeader('Set-Cookie','session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');return json(res,200,{});
@@ -145,7 +102,7 @@ const server=http.createServer(async(req,res)=>{
           quote:item.target==='photo'?'照片':original.slice(item.start,item.end)||'这条语音'}));
       const latestRow=db.prepare('SELECT id,author,stamp,body,audio_seconds FROM entries WHERE author=? ORDER BY stamp DESC,id DESC LIMIT 1').get(other);
       const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,preview:previewOf(latestRow.body),preview_truncated:truncatedOf(latestRow.body),audio_seconds:latestRow.audio_seconds}:null;
-      return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,draftReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
+      return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
         archive:db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all()});
     }
     if(req.method==='GET' && /^\/date\/\d+$/.test(route)){
@@ -159,40 +116,6 @@ const server=http.createServer(async(req,res)=>{
         (SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count
         FROM entries WHERE julianday(stamp)>=julianday(?) AND julianday(stamp)<julianday(?) ORDER BY stamp ASC,id ASC`).all(from,to);
       return json(res,200,{stamp:selected.stamp,from,to,entries:rows.map(({preview_truncated,...item})=>({...item,preview_truncated:Boolean(preview_truncated)}))});
-    }
-    if(req.method==='GET' && route==='/drafts'){
-      return json(res,200,{drafts:db.prepare(draftSelect+' WHERE author=? ORDER BY created DESC,id DESC').all(who)});
-    }
-    if(req.method==='GET' && /^\/draft-voice\/\d+$/.test(route)){
-      const row=db.prepare('SELECT audio,audio_seconds FROM drafts WHERE id=? AND author=?').get(Number(route.split('/')[2]),who);
-      if(!row?.audio)fail(404,'语音不存在');return json(res,200,row);
-    }
-    // 保存/更新云端草稿的本地对照：clientId 幂等，draftId 只更新本人草稿。
-    if(post && route==='/drafts'){
-      const data=await payload(req),f=draftFields(data);
-      if(data.draftId!==undefined){
-        const own=ownDraft(data.draftId,who);
-        db.prepare(`UPDATE drafts SET kind=?,body=?,audio=?,audio_seconds=?,photo=?,photo_position=?,entry=?,start=?,
-          "end"=?,target=?,photo_at=?,stamp=? WHERE id=? AND author=?`)
-          .run(f.kind,f.body,f.audio,f.audio_seconds,f.photo,f.photo_position,f.entry,f.start,f.end,f.target,f.photo_at,f.stamp,own.id,who);
-        return json(res,200,{draft:ownDraft(own.id,who)});
-      }
-      if(typeof data.clientId!=='string'||!/^[a-zA-Z0-9-]{16,64}$/.test(data.clientId))fail(400,'保存标识无效，请刷新后重试');
-      db.exec('BEGIN IMMEDIATE');
-      try{
-        const existing=db.prepare(draftSelect+' WHERE author=? AND client_id=?').get(who,data.clientId);
-        if(existing){db.exec('COMMIT');return json(res,200,{draft:existing})}
-        const created=new Date().toISOString();
-        const result=db.prepare(`INSERT INTO drafts(author,kind,body,audio,audio_seconds,photo,photo_position,entry,start,"end",target,photo_at,client_id,stamp,created)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(who,f.kind,f.body,f.audio,f.audio_seconds,f.photo,f.photo_position,f.entry,f.start,f.end,f.target,f.photo_at,data.clientId,f.stamp,created);
-        const draft=db.prepare(draftSelect+' WHERE id=?').get(Number(result.lastInsertRowid));
-        db.exec('COMMIT');return json(res,201,{draft});
-      }catch(error){db.exec('ROLLBACK');throw error}
-    }
-    if(post && route==='/drafts/delete'){
-      const {id}=await payload(req),own=ownDraft(id,who);
-      db.prepare('DELETE FROM drafts WHERE id=? AND author=?').run(own.id,who);
-      return json(res,200,{});
     }
     if(req.method==='GET' && /^\/entry-voice\/\d+$/.test(route)){
       const row=db.prepare('SELECT audio,audio_seconds FROM entries WHERE id=?').get(Number(route.split('/')[2]));
@@ -217,19 +140,13 @@ const server=http.createServer(async(req,res)=>{
       const body=data.body.trim();
       if(photo && (typeof photo!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(photo)))fail(400,'照片格式无效');
       const stamp=requestStamp(data);
-      // 发布草稿：校验本人草稿，成功后才在同一事务里删除；失败/断网时草稿保留。
-      // 草稿已删除时仍允许带同一 clientId 的重试走幂等分支，避免响应丢失导致重复发表。
-      const draft=data.draftId===undefined?null:db.prepare(draftSelect+' WHERE id=? AND author=?').get(data.draftId,who);
-      if(data.draftId!==undefined&&draft&&draft.kind!=='entry')fail(400,'草稿类型不符');
-      const position=Number.isSafeInteger(data.photoAt)?data.photoAt:(draft?.photo_position??body.length);
-      const drop=()=>{if(draft)db.prepare('DELETE FROM drafts WHERE id=? AND author=?').run(draft.id,who)};
       db.exec('BEGIN IMMEDIATE');
       try{
         const existing=data.clientId?db.prepare('SELECT id FROM entries WHERE author=? AND stamp=? AND body=?').get(who,stamp,body):null;
-        if(existing){drop();db.exec('COMMIT');return json(res,200,{id:existing.id})}
-        const result=db.prepare('INSERT INTO entries(author,stamp,body,photo,photo_at,audio,audio_seconds) VALUES(?,?,?,?,?,?,?)').run(who,stamp,body,photo,Math.max(0,Math.min(body.length,position)),audio,seconds);
+        if(existing){db.exec('COMMIT');return json(res,200,{id:existing.id})}
+        const result=db.prepare('INSERT INTO entries(author,stamp,body,photo,photo_at,audio,audio_seconds) VALUES(?,?,?,?,?,?,?)').run(who,stamp,body,photo,Number.isSafeInteger(data.photoAt)?Math.max(0,Math.min(body.length,data.photoAt)):body.length,audio,seconds);
         db.prepare("INSERT OR IGNORE INTO settings VALUES('first',?)").run(JSON.stringify({stamp,author:who}));
-        drop();db.exec('COMMIT');return json(res,201,{id:Number(result.lastInsertRowid)});
+        db.exec('COMMIT');return json(res,201,{id:Number(result.lastInsertRowid)});
       }catch(err){db.exec('ROLLBACK');throw err;}
     }
     if(post && route==='/additions'){
@@ -238,13 +155,7 @@ const server=http.createServer(async(req,res)=>{
       db.prepare('INSERT INTO additions(entry,stamp,body) VALUES(?,?,?)').run(entry,new Date().toISOString(),clean(body,50000));return json(res,201,{});
     }
     if(post && route==='/notes'){
-      const data=await payload(req);
-      // 从草稿发布时，回应目标以草稿记录为准（含照片回应的 target='photo' 与 photo_at）。
-      // 草稿已删除时允许同一 clientId 的重试命中幂等分支，不重复写入。
-      const draft=data.draftId===undefined?null:db.prepare(draftSelect+' WHERE id=? AND author=?').get(data.draftId,who);
-      if(data.draftId!==undefined&&draft&&draft.kind!=='note')fail(400,'草稿类型不符');
-      if(draft){data.target=draft.target;if(draft.target==='photo')data.photo_at=draft.photo_at}
-      const {entry,start,end,body}=draft?{...data,entry:draft.entry,start:draft.start,end:draft.end}:data;
+      const data=await payload(req),{entry,start,end,body}=data;
       if(data.target!==undefined&&data.target!=='photo'&&data.target!=='text')fail(400,'回应目标无效');
       const target=data.target==='photo'?'photo':'text';
       if(![entry,start,end].every(Number.isSafeInteger))fail(400,'原文位置无效');
@@ -258,14 +169,13 @@ const server=http.createServer(async(req,res)=>{
       const {audio,seconds}=audioFields(data);
       if(typeof body!=='string'||body.length>4000||!body.trim()&&!audio)fail(400,'先写内容或录一段语音');
       const text=body.trim(),stamp=requestStamp(data);
-      const drop=()=>{if(draft)db.prepare('DELETE FROM drafts WHERE id=? AND author=?').run(draft.id,who)};
       db.exec('BEGIN IMMEDIATE');
       try{
         const existing=data.clientId?db.prepare('SELECT * FROM notes WHERE entry=? AND start=? AND end=? AND target=? AND photo_at IS ? AND author=? AND stamp=? AND body=?').get(entry,start,end,target,photoAt,who,stamp,text):null;
-        if(existing){drop();db.exec('COMMIT');return json(res,200,{note:existing})}
+        if(existing){db.exec('COMMIT');return json(res,200,{note:existing})}
         const created=db.prepare('INSERT INTO notes(entry,start,end,target,photo_at,author,stamp,body,audio,audio_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)').run(entry,start,end,target,photoAt,who,stamp,text,audio,seconds);
         const note=db.prepare('SELECT * FROM notes WHERE id=?').get(created.lastInsertRowid);
-        drop();db.exec('COMMIT');return json(res,201,{note});
+        db.exec('COMMIT');return json(res,201,{note});
       }catch(error){db.exec('ROLLBACK');throw error}
     }
     fail(404,'页面不存在');
