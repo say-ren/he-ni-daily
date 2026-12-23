@@ -37,12 +37,12 @@ create table if not exists public.drafts (
     (audio_path is null and audio_seconds is null) or
     (audio_path is not null and audio_seconds between 1 and 120)
   ),
-  constraint drafts_kind_check check (
+  constraint drafts_kind_shape_check check (
     (kind='entry' and entry is null and start is null and "end" is null
       and target='text' and photo_at is null) or
     (kind='note' and entry is not null and start is not null and "end" is not null
       and photo_position is null and
-      ((target='text' and photo_at is null) or (target='photo' and photo_at is not null and photo_at>=0)))
+      ((target='text' and photo_at is null) or (target='photo' and photo_at is not null and photo_at>=0))))
   ),
   constraint drafts_client_unique unique (owner,client_id)
 );
