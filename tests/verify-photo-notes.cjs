@@ -22,6 +22,7 @@ async function verifyCloud(){
       {id:10,entry:1,author:'B',start:0,end:0,target:'photo',photo_at:3,body:'这张照片拍得真好',stamp,audio_path:null,entries:{body:'正文',stamp,photo_at:3}},
       {id:11,entry:1,author:'B',start:0,end:0,target:'photo',photo_at:3,body:'重复回应',stamp,audio_path:null,entries:{body:'正文',stamp,photo_at:3}}
     ]);
+    if(target.includes('/rest/v1/notes?')&&target.includes('select=stamp&author='))return jsonResponse(200,[]);
     if(target.includes('/rest/v1/notes?')&&target.includes('stamp=eq.'))return jsonResponse(200,inserted);
     if(target.endsWith('/rest/v1/notes')&&options.method==='POST'){
       const row=JSON.parse(options.body);inserted.push({id:20,...row});return jsonResponse(201,[{id:20,...row}]);
