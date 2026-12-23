@@ -36,8 +36,10 @@ async function verifyCloud(){
   vm.runInContext(fs.readFileSync(path.join(root,'site','cloud.js'),'utf8'),sandbox);
   const feed=await sandbox.window.cloudApi('/entries');
   assert.equal(feed.photoNotesReady,true,'应探测到照片回应迁移已生效');
-  assert.equal(feed.recent.length,1,'照片回应按目标去重后应只保留一条');
-  assert.equal(feed.recent[0].quote,'照片','照片回应的原句应为「照片」');
+  assert.equal(feed.recent,undefined,'首页不应再生成旧最近回复卡片数据');
+  assert.equal(feed.latest,undefined,'首页不应再生成旧最近日记卡片数据');
+  assert.ok(!calls.some(c=>c.url.includes('entries(body,stamp,photo_at)')),'首页不再查询最近回复的关联正文');
+  assert.ok(calls.some(c=>c.url.includes('select=stamp&author=eq.B')),'按日回复数仍按对方作者统计');
   const clientId='11111111-1111-1111-1111-111111111111',meta={clientId,stamp};
   await sandbox.window.cloudApi('/notes',{entry:1,start:0,end:0,target:'photo',photo_at:3,body:'云端照片回应',...meta});
   assert.equal(inserted.length,1,'云端照片回应应写入显式目标字段');
@@ -94,6 +96,7 @@ async function verifyBrowser(){
     if(oldVoice)assert.equal(oldVoice.target||'text','text','纯语音 0/0 仍应属于 text 目标');
 
     const meta={clientId:'11111111-2222-3333-4444-555555555555',stamp:'2026-12-23T10:00:00.000Z'};
+    const feedBeforeA=await api('/entries',null,cookieA),feedBeforeB=await api('/entries',null,cookieB);
     const badTarget=await api('/notes',{entry:photoEntryId,start:0,end:0,target:'region',photo_at:0,body:'无效目标',...meta},cookieB);
     assert.equal(badTarget.status,400,'未知目标类型应拒绝');
     const wrongPhotoAt=await api('/notes',{entry:photoEntryId,start:0,end:0,target:'photo',photo_at:99,body:'位置不符',...meta},cookieB);
@@ -111,8 +114,10 @@ async function verifyBrowser(){
     assert.equal(textNote.status,201,'正文选区批注仍应正常');
     assert.equal(textNote.body.note.photo_at,null);
     const feedA=await api('/entries',null,cookieA),feedB=await api('/entries',null,cookieB);
-    assert.ok(feedA.body.recent.some(r=>r.target==='photo'&&r.quote==='照片'),'对方照片回应应出现在最近回复');
-    assert.equal(feedB.body.recent.some(r=>r.body==='照片里的橘子真好看'),false,'自己的回应不进入自己的最近回复');
+    const day=new Date(meta.stamp).toLocaleDateString('sv-SE');
+    const noteCount=(feed,d)=>feed.body.activity.find(v=>v.date===d)?.notes??0;
+    assert.equal(noteCount(feedA,day),noteCount(feedBeforeA,day)+2,'B 的照片回应与文字批注计入 A 的对方按日回复数');
+    assert.equal(noteCount(feedB,day),noteCount(feedBeforeB,day),'B 自己的回应不计入 B 的对方按日回复数');
     const exportData=await api('/export',null,cookieA);
     assert.ok(exportData.body.notes.some(n=>n.target==='photo'&&n.body==='照片里的橘子真好看'),'JSON 完整备份应包含照片回应目标');
 
@@ -190,7 +195,7 @@ async function verifyBrowser(){
     `);
     assert.ok(pdf.pdfSize>1000,'PDF 应正常生成: '+JSON.stringify(pdf));
     assert.ok(pdf.photoNotes>=2,'PDF 数据源应包含照片回应');
-    console.log('OK: 照片回应(旧数据/校验/重试/账户隔离/最近回复/导出/浏览器发送与返回原位/PDF)全部通过');
+    console.log('OK: 照片回应(旧数据/校验/重试/账户隔离/按日回复数/导出/浏览器发送与返回原位/PDF)全部通过');
   }finally{
     try{ws?.close()}catch{};killTree(browser);server.kill();
     await Promise.all([browser?waitForExit(browser):Promise.resolve(),waitForExit(server)]);

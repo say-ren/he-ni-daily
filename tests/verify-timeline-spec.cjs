@@ -52,56 +52,58 @@ async function verifyApi(){
   // 旧单段语音兼容：折算为文末片段
   const legacy=await call('/entries',{body:'旧日记',audio,audio_seconds:6,clientId:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',stamp:past(2)},A);
   assert.equal((await call('/entries/'+legacy.body.id,undefined,B)).body.entry.segments[0].legacy,true,'旧单段语音折算兼容片段');
-  // 活动提示：B 只统计 A 的新增，且按日期分别给出日记数/回复数
+  // 活动提示：B 只统计 A 的按日写作/回复数；进入任意一天不得清掉其它日期的提示。
   const feedB=await call('/entries',undefined,B);
-  assert.equal(feedB.body.seenReady,true);assert.equal(feedB.body.seenAt,null,'首次查看前无时间戳');
+  assert.equal(feedB.body.seenReady,undefined,'不应再返回时间戳就绪状态');
+  assert.equal(feedB.body.seenAt,undefined,'不应再返回查看时间戳');
+  assert.equal(feedB.body.recent,undefined);assert.equal(feedB.body.latest,undefined);
   const today=dayKey(meta.stamp),act=feedB.body.activity.find(v=>v.date===today);
-  assert.ok(act&&act.entries>=2,'B 应看到 A 新增日记数: '+JSON.stringify(feedB.body.activity));
+  assert.ok(act&&act.entries>=2,'B 应看到 A 按日写作数: '+JSON.stringify(feedB.body.activity));
   assert.equal(act.notes,0,'A 尚未回复');
   await call('/entries',{body:'B 自己写的',clientId:'cccccccc-cccc-cccc-cccc-cccccccccccc',stamp:past(3)},B);
   const afterOwn=(await call('/entries',undefined,B)).body.activity.find(v=>v.date===today);
   assert.equal(afterOwn.entries,act.entries,'B 自己新增不得算作对方新增');
-  // 进入日期时间线更新按账户持久化的时间戳；另一个会话（另一台设备）读到同一个时间戳。
-  assert.equal((await call('/timeline-seen',{},B)).status,200);
-  const seen=(await call('/entries',undefined,B)).body.seenAt;
-  assert.ok(seen,'时间戳应持久化');
-  assert.equal((await call('/entries',undefined,await login('茜茜'))).body.seenAt,seen,'切换设备仍一致');
+  // 回归：账户级时间戳曾被进入任意一天后更新，导致其它没看过的日期提示一起消失。
+  const yesterday=new Date(morning.getTime()-24*3600000).toISOString(),yKey=dayKey(yesterday);
+  const beforeOther=(await call('/entries',undefined,B)).body.activity.find(v=>v.date===yKey)?.entries??0;
+  const otherDay=await call('/entries',{body:'A 昨天写的',clientId:'99999999-9999-9999-9999-999999999999',stamp:yesterday},A);
+  assert.equal(otherDay.status,201);
+  const beforeView=(await call('/entries',undefined,B)).body.activity;
+  assert.equal(beforeView.find(v=>v.date===yKey).entries,beforeOther+1,'另一日期应新增 1 条对方日记');
+  assert.equal((await call('/date/'+id+q,undefined,B)).status,200);
+  const afterView=(await call('/entries',undefined,B)).body.activity;
+  assert.deepEqual(afterView,beforeView,'进入某一天后所有日期的提示保持不变');
+  assert.equal((await call('/timeline-seen',{},B)).status,404,'不应再存在账户级查看时间戳写入接口');
   const later=new Date(Date.now()+6000).toISOString();
   await call('/entries',{body:'A 后来写的',clientId:'dddddddd-dddd-dddd-dddd-dddddddddddd',stamp:later},A);
   await call('/notes',{entry:id,start:0,end:3,body:'A 的回复',clientId:'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',stamp:new Date(Date.now()+7000).toISOString()},A);
   const fresh=(await call('/entries',undefined,B)).body;
   const freshAct=fresh.activity.find(v=>v.date===dayKey(later));
-  assert.ok(fresh.seenReady&&fresh.seenAt,'迁移就绪时文案可带「新」');
-  assert.equal(freshAct.entries,1,'B 应看到 A 自上次查看后新增 1 条日记');
-  assert.equal(freshAct.notes,1,'B 应看到 A 自上次查看后新增 1 条回复');
+  assert.equal(freshAct.entries,act.entries+1,'B 应看到 A 当天日记数 +1');
+  assert.equal(freshAct.notes,1,'B 应看到 A 当天回复数 1');
   assert.equal((await call('/entries',undefined,A)).body.activity.find(v=>v.date===dayKey(later))?.notes??0,0,'A 自己的回复不算对方回复');
   // 多处对话目标各自分组，气泡数与对话数一致
   await call('/notes',{entry:id,start:0,end:0,target:'photo',photo_at:3,body:'A 的照片回应',clientId:'ffffffff-ffff-ffff-ffff-ffffffffffff',stamp:new Date(Date.now()+8000).toISOString()},A);
   const threads=(await call('/date/'+id+q,undefined,B)).body.entries.find(v=>v.id===id).threads;
   assert.equal(threads.length,2,'同篇两处对话各自分组');
   assert.deepEqual(threads.map(t=>t.target).sort(),['photo','text'],'文字批注与照片回应分开定位');
-  console.log('OK: 内容顺序(草稿/日期/全文/导出/重试)、旧数据兼容、活动提示(对方按日计数/跨设备/不算自己)与对话分组');
+  console.log('OK: 内容顺序(草稿/日期/全文/导出/重试)、旧数据兼容、常驻按日对方数(查看不清除/不算自己)与对话分组');
   return {id,q,A,B,threads};
 }
 
-// B. 云端 activity 探测、降级与按账户 PATCH
+// B. 云端按日统计：不探测时间戳列、不写 PATCH、不发旧卡片查询
 async function verifyCloud(){
   const url='https://example.supabase.co',uid='11111111-1111-1111-1111-111111111111',calls=[];
   const store=new Map([['journal-auth-'+url,JSON.stringify({user:{id:uid},access_token:'tok',refresh_token:'ref',expires_at:Math.floor(Date.now()/1000)+3600})]]);
-  const seen='2026-12-23T02:00:00.000Z';
-  let missing=false;
+  const sample='2026-12-23T02:00:00.000Z';
   const jsonResponse=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
   const fakeFetch=async(input,options={})=>{
     const target=typeof input==='string'?input:input.url;calls.push({url:target,method:options.method,body:options.body});
-    if(target.includes('/rest/v1/members?')){
-      if(target.includes('select=timeline_seen_at'))return missing?jsonResponse(400,{code:'42703',message:'column members.timeline_seen_at does not exist'}):jsonResponse(200,[{timeline_seen_at:seen}]);
-      return jsonResponse(200,[{slot:'A'}]);
-    }
+    if(target.includes('/rest/v1/members?'))return jsonResponse(200,[{slot:'A'}]);
     if(target.includes('&limit=0'))return jsonResponse(200,[]);
-    if(target.includes('/rest/v1/notes?')&&target.includes('entries(body,stamp,photo_at)'))return jsonResponse(200,[]);
     if(target.includes('/rest/v1/notes?'))return jsonResponse(200,[{stamp:'2026-12-23T03:00:00+08:00'}]);
     if(target.includes('/rest/v1/entries?')){
-      if(target.includes('select=id,stamp'))return jsonResponse(200,[{id:1,stamp:seen}]);
+      if(target.includes('select=id,stamp'))return jsonResponse(200,[{id:1,stamp:sample}]);
       if(target.includes('select=stamp'))return jsonResponse(200,[{stamp:'2026-12-22T18:00:00.000Z'},{stamp:'2026-12-23T01:00:00.000Z'}]);
       return jsonResponse(200,[]);
     }
@@ -112,45 +114,38 @@ async function verifyCloud(){
     fetch:fakeFetch,crypto,AbortSignal,URL,console};
   vm.createContext(sandbox);vm.runInContext(fs.readFileSync(path.join(root,'site','cloud.js'),'utf8'),sandbox);
   const feed=await sandbox.window.cloudApi('/entries');
-  assert.equal(feed.seenReady,true);assert.equal(feed.seenAt,seen);
-  assert.ok(calls.some(c=>c.url.includes('select=stamp&author=eq.B')&&c.url.includes('stamp=gt.')),'应按对方作者与时间戳过滤');
+  assert.equal(feed.seenReady,undefined);assert.equal(feed.seenAt,undefined);
+  assert.equal(feed.recent,undefined);assert.equal(feed.latest,undefined);
+  assert.ok(calls.some(c=>c.url.includes('/rest/v1/entries?')&&c.url.includes('select=stamp&author=eq.B')),'应查对方按日写作数');
   assert.ok(calls.some(c=>c.url.includes('/rest/v1/notes?')&&c.url.includes('select=stamp&author=eq.B')),'回复数应单独查对方');
   assert.equal(feed.activity.reduce((n,v)=>n+v.notes,0),1,'回复按日聚合');
-  await sandbox.window.cloudApi('/timeline-seen',{});
-  const patch=calls.find(c=>c.method==='PATCH');
-  assert.ok(patch&&patch.url.includes('user_id=eq.'+uid),'只 PATCH 自己那一行');
-  assert.ok(JSON.parse(patch.body).timeline_seen_at,'应写时间戳');
-  // 未迁移：探测失败后降级数据仍在，且不发 PATCH
-  const sandbox2={window:{journalCloud:{url,key:'pub',accounts:{}}},
-    sessionStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
-    fetch:fakeFetch,crypto,AbortSignal,URL,console};
-  vm.createContext(sandbox2);vm.runInContext(fs.readFileSync(path.join(root,'site','cloud.js'),'utf8'),sandbox2);
-  missing=true;const before=calls.length,cold=await sandbox2.window.cloudApi('/entries');
-  assert.equal(cold.seenReady,false);assert.equal(cold.seenAt,null,'未迁移不得谎称时间戳可用');
-  assert.ok(cold.activity.length>0,'降级仍返回按日对方写作/回复数');
-  await sandbox2.window.cloudApi('/timeline-seen',{});
-  assert.ok(!calls.slice(before).some(c=>c.method==='PATCH'),'未迁移时不得发 PATCH');
-  console.log('OK: 云端按账户时间戳探测/按日聚合/只改自己一行/未迁移降级不发 PATCH');
+  assert.equal(feed.activity.reduce((n,v)=>n+v.entries,0),2,'日记按日聚合');
+  assert.ok(calls.filter(c=>c.url.includes('/rest/v1/members?')).every(c=>c.url.includes('select=slot')),'members 只用于确定自己的 slot');
+  assert.ok(!calls.some(c=>c.url.includes('timeline_seen_at')),'不再探测查看时间戳列');
+  assert.ok(!calls.some(c=>c.method==='PATCH'),'不再写入查看时间');
+  assert.ok(!calls.some(c=>c.url.includes('entries(body,stamp,photo_at)')||/[?&]limit=1(?:&|$)/.test(c.url)||/[?&]limit=60(?:&|$)/.test(c.url)),'不再发旧首页卡片查询');
+  console.log('OK: 云端按日聚合、只查自己 slot、无时间戳探测/PATCH、无旧卡片查询');
 }
 
-// C. 迁移脚本与语音条公式的静态审查
+// C. 死代码清理与语音条公式的静态审查
 function verifyStatic(){
-  const sql=fs.readFileSync(path.join(root,'cloud','timeline-seen.sql'),'utf8');
-  assert.match(sql,/^begin;/m);assert.match(sql,/^commit;/m);
-  assert.match(sql,/add column if not exists timeline_seen_at timestamptz/);
-  assert.match(sql,/grant update\(timeline_seen_at\) on public\.members to authenticated/,'应只做列级授权');
-  assert.match(sql,/using\(user_id=auth\.uid\(\)\) with check\(user_id=auth\.uid\(\)\)/,'update 策略只能改自己');
-  assert.match(sql,/-- drop policy if exists update_own_timeline_seen/,'应含回退');
-  assert.ok(!/grant\s+(select|all)/i.test(sql.replace(/^--.*$/gm,'')),'不得扩大 select 或其他授权');
-  assert.ok(!/alter policy|drop policy if exists (?!update_own_timeline_seen)/i.test(sql.replace(/^--.*$/gm,'')),'不得改动现有策略');
+  const cloud=fs.readFileSync(path.join(root,'site','cloud.js'),'utf8');
+  const server=fs.readFileSync(path.join(root,'server.cjs'),'utf8');
+  const app=fs.readFileSync(path.join(root,'site','app.js'),'utf8');
   const player=fs.readFileSync(path.join(root,'site','player.js'),'utf8'),css=fs.readFileSync(path.join(root,'site','experience.css'),'utf8');
+  assert.ok(!fs.existsSync(path.join(root,'cloud','timeline-seen.sql')),'退化路径不应留下未执行的迁移脚本');
+  assert.ok(!/timeline_seen|seenReady|seenAt|timeline-seen/.test(cloud+server+app),'不得残留账户级查看时间戳链路');
+  assert.ok(!/\brecent\b|\blatest\b/.test(cloud+server),'两端不得再生成旧首页卡片数据');
+  assert.ok(!/recentOrigin/.test(app),'不得残留旧最近回复入口状态');
+  assert.ok(!/\.latest-entry|\.reply-area|\.reply-line|#moreReplies/.test(css),'CSS 不得残留旧卡片样式');
+  assert.match(css,/\.excerpt\{/);assert.match(css,/\.short\{/,'时间线折叠仍需要通用文字样式');
   assert.match(player,/--voice-seconds/);assert.match(css,/120px \+ max\(0px,\(var\(--voice-seconds,1\) - 1\) \* 4px\)/,'线性 4px/秒');
   assert.match(css,/--voice-width:min\(78%,/,'上限按内容区 78% 约束');
   assert.match(css,/\.voice-duration\{flex-shrink:0/,'时长文字不得被挤掉');
   assert.match(css,/\.voice-symbol\{[^}]*flex-shrink:0/,'播放按钮不得被挤掉');
   const width=s=>Math.min(0.78*350,120+Math.max(0,s-1)*4);
   assert.deepEqual([width(3),width(10),width(30),width(120)],[128,156,236,273],'3/10/30 秒与超长语音宽度符合规范示例与 78% 上限');
-  console.log('OK: 迁移脚本最小权限与可回退、语音条线性公式与手机上限');
+  console.log('OK: 时间戳与旧卡片死代码清理、语音条线性公式与手机上限');
 }
 
 // D. 390px 浏览器：首页/日期页/折叠/气泡/语音条/滚动位置
@@ -185,8 +180,9 @@ async function verifyBrowser(ctx){
   assert.equal(home.latest,false,'首页不得有最近日记卡片');
   assert.equal(home.replies,false,'首页不得有最近回复卡片');
   assert.ok(home.dates>0,'日期归档为唯一主入口');
-  assert.ok(home.activity.some(t=>/新写|写 \d+ 条/.test(t)),'日期行应显示对方新增日记数: '+JSON.stringify(home.activity));
-  assert.ok(!home.activity.some(t=>/ 0 条/.test(t)),'无新增不显示 0 项');
+  assert.ok(home.activity.some(t=>/写 \d+ 条/.test(t)),'日期行应显示对方按日写作数: '+JSON.stringify(home.activity));
+  assert.ok(!home.activity.some(t=>/新写|新回复/.test(t)),'退化路径不得使用「新」字');
+  assert.ok(!home.activity.some(t=>/ 0 条/.test(t)),'无内容不显示 0 项');
   assert.equal(home.overflow,0,'首页 390px 无横向溢出');
 
   const date=await cdp.eval(`
