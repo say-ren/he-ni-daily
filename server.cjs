@@ -24,6 +24,7 @@ require('./seed.cjs')(db);
 require('./photo-samples.cjs')(db);
 db.exec('CREATE TABLE IF NOT EXISTS additions(id INTEGER PRIMARY KEY,entry INTEGER NOT NULL REFERENCES entries(id),stamp TEXT NOT NULL,body TEXT NOT NULL)');
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
+for(const [column,type] of [['target',"TEXT NOT NULL DEFAULT 'text'"],['photo_at','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name===column))db.exec('ALTER TABLE entries ADD COLUMN '+column+' '+type);
 const sessions = new Map();
 function json(res, status, value) {
@@ -55,13 +56,16 @@ function clean(value,max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(400,'内容为空或过长');
   return value.trim();
 }
+const previewOf=body=>Array.from(body.replace(/[\r\n]/g,'')).length<=100?body:Array.from(body).slice(0,120).join('');
+const truncatedOf=body=>Array.from(body.replace(/[\r\n]/g,'')).length>100;
+const dayBounds=stamp=>{const d=new Date(stamp),start=new Date(d.getFullYear(),d.getMonth(),d.getDate());return [start.toISOString(),new Date(start.getTime()+86400000).toISOString()]};
 const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('Referrer-Policy','no-referrer');
   res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'");
   try {
-    const route=req.url;
+    const route=new URL(req.url,'http://localhost').pathname;
     if(req.method==='GET' && ['/','/app.js','/app.bundle.js','/config.js','/cloud.js','/experience.css','/vendor/pdf-lib.min.js'].includes(route)){
       res.writeHead(200,{'Content-Type':route==='/'?'text/html; charset=utf-8':route.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8'});
       return res.end(fs.readFileSync(path.join(__dirname,'site',route==='/'?'index.html':route.slice(1))));
@@ -89,22 +93,46 @@ const server=http.createServer(async(req,res)=>{
       sessions.delete(token);res.setHeader('Set-Cookie','session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');return json(res,200,{});
     }
     if(!post && req.method==='GET' && route==='/entries'){
+      const other=who==='A'?'B':'A';
       const recent=db.prepare(`
-        SELECT n.entry,n.start,n.end,n.body,n.stamp,e.body AS original,e.stamp AS written
+        SELECT n.entry,n.start,n.end,n.target,n.photo_at,n.body,n.stamp,n.audio_seconds,e.body AS original,e.stamp AS written
         FROM notes n JOIN entries e ON e.id=n.entry
-        WHERE n.id IN (SELECT max(id) FROM notes WHERE author<>? GROUP BY entry,start,end)
-        ORDER BY n.id DESC LIMIT 3`).all(who).map(({original,...item})=>({...item,quote:original.slice(item.start,item.end)||'这条语音'}));
-      return json(res,200,{who,recent,voiceReady:true,entryVoiceReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
-        entries:db.prepare('SELECT id,author,stamp,audio_seconds,substr(body,1,120) AS preview,(SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count FROM entries ORDER BY stamp DESC,id DESC').all()});
+        WHERE n.author=? AND n.id IN (SELECT max(id) FROM notes WHERE author=? GROUP BY entry,start,end,target)
+        ORDER BY n.id DESC LIMIT 3`).all(other,other).map(({original,...item})=>({...item,
+          quote:item.target==='photo'?'照片':original.slice(item.start,item.end)||'这条语音'}));
+      const latestRow=db.prepare('SELECT id,author,stamp,body,audio_seconds FROM entries WHERE author=? ORDER BY stamp DESC,id DESC LIMIT 1').get(other);
+      const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,preview:previewOf(latestRow.body),preview_truncated:truncatedOf(latestRow.body),audio_seconds:latestRow.audio_seconds}:null;
+      return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
+        archive:db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all()});
+    }
+    if(req.method==='GET' && /^\/date\/\d+$/.test(route)){
+      const id=Number(route.split('/')[2]),selected=db.prepare('SELECT stamp FROM entries WHERE id=?').get(id);
+      if(!selected)fail(404,'记录不存在');
+      const q=new URL(req.url,'http://localhost').searchParams;
+      const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds(selected.stamp);
+      const rows=db.prepare(`SELECT id,author,stamp,photo,photo_at,audio_seconds,
+        CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN body ELSE substr(body,1,120) END AS preview,
+        CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN 0 ELSE 1 END AS preview_truncated,
+        (SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count
+        FROM entries WHERE julianday(stamp)>=julianday(?) AND julianday(stamp)<julianday(?) ORDER BY stamp ASC,id ASC`).all(from,to);
+      return json(res,200,{stamp:selected.stamp,from,to,entries:rows.map(({preview_truncated,...item})=>({...item,preview_truncated:Boolean(preview_truncated)}))});
     }
     if(req.method==='GET' && /^\/entry-voice\/\d+$/.test(route)){
       const row=db.prepare('SELECT audio,audio_seconds FROM entries WHERE id=?').get(Number(route.split('/')[2]));
       if(!row?.audio)fail(404,'语音不存在');return json(res,200,row);
     }
+    if(req.method==='GET' && /^\/note-voice\/\d+$/.test(route)){
+      const row=db.prepare('SELECT audio,audio_seconds FROM notes WHERE id=?').get(Number(route.split('/')[2]));
+      if(!row?.audio)fail(404,'语音不存在');return json(res,200,row);
+    }
     if(req.method==='GET' && /^\/entries\/\d+$/.test(route)){
       const id=Number(route.split('/')[2]),entry=db.prepare('SELECT * FROM entries WHERE id=?').get(id);
       if(!entry)fail(404,'记录不存在');
-      return json(res,200,{entry,additions:db.prepare('SELECT * FROM additions WHERE entry=? ORDER BY id').all(id),notes:db.prepare('SELECT * FROM notes WHERE entry=? ORDER BY id').all(id)});
+      const q=new URL(req.url,'http://localhost').searchParams;
+      const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds(entry.stamp);
+      const all=db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all(),pos=all.findIndex(v=>v.id===id);
+      return json(res,200,{entry,additions:db.prepare('SELECT * FROM additions WHERE entry=? ORDER BY id').all(id),notes:db.prepare('SELECT * FROM notes WHERE entry=? ORDER BY id').all(id),
+        paging:{day:all.filter(v=>Date.parse(v.stamp)>=Date.parse(from)&&Date.parse(v.stamp)<Date.parse(to)),newer:all[pos-1]||null,older:all[pos+1]||null}});
     }
     if(post && route==='/entries'){
       const data=await payload(req),photo=data.photo||null,{audio,seconds}=audioFields(data);
@@ -128,23 +156,30 @@ const server=http.createServer(async(req,res)=>{
     }
     if(post && route==='/notes'){
       const data=await payload(req),{entry,start,end,body}=data;
+      if(data.target!==undefined&&data.target!=='photo'&&data.target!=='text')fail(400,'回应目标无效');
+      const target=data.target==='photo'?'photo':'text';
       if(![entry,start,end].every(Number.isSafeInteger))fail(400,'原文位置无效');
-      const row=db.prepare('SELECT body,audio FROM entries WHERE id=?').get(entry);
-      if(!row || start<0 || end<start || end===start&&!(start===0&&row.audio) || end>row.body.length)fail(400,'原文位置无效');
+      const row=db.prepare('SELECT body,audio,photo,photo_at FROM entries WHERE id=?').get(entry);
+      if(!row)fail(400,'记录不存在');
+      let photoAt=null;
+      if(target==='photo'){
+        if(!row.photo||start!==0||end!==0||!Number.isSafeInteger(data.photo_at)||data.photo_at!==(row.photo_at??0))fail(400,'照片回应目标无效');
+        photoAt=data.photo_at;
+      }else if(start<0||end<start||end===start&&!(start===0&&row.audio)||end>row.body.length)fail(400,'原文位置无效');
       const {audio,seconds}=audioFields(data);
       if(typeof body!=='string'||body.length>4000||!body.trim()&&!audio)fail(400,'先写内容或录一段语音');
       const text=body.trim(),stamp=requestStamp(data);
       db.exec('BEGIN IMMEDIATE');
       try{
-        const existing=data.clientId?db.prepare('SELECT * FROM notes WHERE entry=? AND start=? AND end=? AND author=? AND stamp=? AND body=?').get(entry,start,end,who,stamp,text):null;
+        const existing=data.clientId?db.prepare('SELECT * FROM notes WHERE entry=? AND start=? AND end=? AND target=? AND photo_at IS ? AND author=? AND stamp=? AND body=?').get(entry,start,end,target,photoAt,who,stamp,text):null;
         if(existing){db.exec('COMMIT');return json(res,200,{note:existing})}
-        const created=db.prepare('INSERT INTO notes(entry,start,end,author,stamp,body,audio,audio_seconds) VALUES(?,?,?,?,?,?,?,?)').run(entry,start,end,who,stamp,text,audio,seconds);
+        const created=db.prepare('INSERT INTO notes(entry,start,end,target,photo_at,author,stamp,body,audio,audio_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)').run(entry,start,end,target,photoAt,who,stamp,text,audio,seconds);
         const note=db.prepare('SELECT * FROM notes WHERE id=?').get(created.lastInsertRowid);
         db.exec('COMMIT');return json(res,201,{note});
       }catch(error){db.exec('ROLLBACK');throw error}
     }
     fail(404,'页面不存在');
-  } catch(err){json(res,err.status||500,{error:err.status?err.message:'保存或读取失败'});}
+  } catch(err){if(res.headersSent){res.end();return}json(res,err.status||500,{error:err.status?err.message:'保存或读取失败'});}
 });
 server.listen(Number(process.env.JOURNAL_PORT||4186),process.env.JOURNAL_HOST||'127.0.0.1');
 

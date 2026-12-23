@@ -66,11 +66,17 @@ h3{font-size:var(--size);font-weight:500}
 .date-link span{font-size:12px;color:var(--muted)}
 .date-link small{font-size:12px;text-align:right}
 .date-link i{font:20px/1 sans-serif;color:var(--muted);text-align:right}
+.date-more{display:block;width:100%;min-height:52px;padding:12px 0;border:0;border-top:1px solid var(--line);border-radius:0;background:none;color:var(--accent);font-size:13px;text-align:center}
 .day-entries{padding:8px 24px 32px}
 .entry{display:grid;grid-template-columns:52px minmax(0,1fr);gap:16px;align-items:start;text-align:left;padding:24px 0;width:100%;border-bottom:1px solid var(--line);border-radius:0;color:var(--ink)}
 .time{font-size:13px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--accent);line-height:1.7}
 .entry small,.voice-entry-author small{display:block;font-size:12px;color:var(--muted);margin-top:4px;font-weight:400}
 .feed-copy{min-width:0;font-size:var(--size);line-height:1.7}
+.entry-thumb{display:block;width:72px;height:72px;padding:0;margin-top:8px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--soft)}
+.entry-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+img.entry-thumb{object-fit:cover}
+.voice-entry-content .entry-thumb{margin-bottom:8px}
+.voice-entry-text+.entry-thumb{margin-top:0}
 .quick-entry{display:grid;grid-template-columns:minmax(0,1fr) 36px;align-items:center;gap:8px;border-bottom:1px solid var(--line)}
 .quick-entry .entry{border:0}
 .quick-reply{gap:4px;min-width:36px;min-height:44px;padding:4px;border:0;background:transparent;border-radius:8px;color:var(--accent);font-size:12px;font-weight:500}
@@ -97,6 +103,8 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .paging{display:flex;justify-content:space-between;gap:16px;margin:0 24px 24px;border-top:1px solid var(--line);padding-top:8px}
 .paging button{font-size:13px;padding-inline:0}
 .paging button:last-child:not(:first-child){margin-left:auto}
+.photo-block{position:relative}
+.photo-reply{display:block;margin:8px auto 0;padding:8px 14px;min-height:36px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--accent);font-size:12px}
 .inline-photo{display:block;max-width:100%;padding:0;margin:24px auto}
 .inline-photo img,.paper figure img{display:block;width:auto;height:auto;max-width:100%;max-height:65dvh;object-fit:contain;border-radius:8px;margin:auto}
 #thread{z-index:5;top:clamp(48px,16%,144px);border-radius:20px 20px 0 0;box-shadow:0 -8px 32px #1e291b12;isolation:isolate}
@@ -106,6 +114,8 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 #thread header b{text-align:center;font-size:14px}
 #thread header button{font-size:12px}
 #thread .quote{flex-shrink:0;white-space:pre-wrap;overflow:auto;max-height:min(15dvh,100px);margin:8px 20px 12px;padding:8px 12px;border-left:2px solid var(--accent);background:var(--soft);border-radius:0 8px 8px 0;font-size:13px;line-height:1.7;color:var(--muted)}
+#thread .quote.photo-quote{display:flex;align-items:center;gap:12px;white-space:normal}
+#thread .quote.photo-quote img{width:52px;height:52px;object-fit:cover;border-radius:6px;flex-shrink:0}
 #msgs{padding:8px 0 20px}
 .msg{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:8px 20px;overflow-wrap:anywhere}
 .msg.mine{align-items:flex-end}
@@ -136,26 +146,15 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .bottom-nav button span{font-size:11px;line-height:1.3}
 .bottom-nav button .icon{width:20px;height:20px}
 .bottom-nav button[aria-current=page]{color:var(--accent);background:var(--soft)}
-.settings-body>h2{display:none}
-.settings-group{padding:24px 0;border-bottom:1px solid var(--line)}
-.settings-group h3{font-size:12px;color:var(--muted);margin:0 0 20px;font-weight:500}
-.settings-group label{display:block;margin:20px 0 8px;font-size:13px}
-.settings-group small{display:block;font-size:12px;line-height:1.7;margin-top:16px}
-.settings-group select{display:block;width:100%;min-height:44px;font-size:16px}
 .theme-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-.theme-options button{position:relative;justify-content:flex-start;padding:8px 12px;min-height:44px;border:1px solid var(--line);background:var(--surface);font-size:12px;color:var(--ink)}
+.theme-options button{position:relative;justify-content:flex-start;padding:8px;min-height:48px;border:1px solid var(--line);border-radius:9px;background:var(--surface);font-size:13px;color:var(--ink)}
 .theme-options button:before{content:"";width:12px;height:12px;border-radius:50%;background:#3e6254;flex-shrink:0}
 .theme-options [data-theme=sand]:before{background:#7b5c40}.theme-options [data-theme=blue]:before{background:#42647c}.theme-options [data-theme=rose]:before{background:#875761}.theme-options [data-theme=violet]:before{background:#6c5b83}.theme-options [data-theme=gray]:before{background:#505c56}
-.theme-options button[aria-pressed=true]{border-color:var(--accent);background:var(--soft)}
-.setting-action{display:block;width:100%;position:relative;text-align:left;padding:16px 0;border:0;border-bottom:1px solid var(--line);border-radius:0;font-size:var(--size);color:var(--ink);font-weight:500}
+.theme-options button[aria-pressed=true]{border-color:var(--accent);background:var(--soft);font-weight:600}
+.setting-action{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;padding:14px 0;border:0;border-bottom:1px solid var(--line);border-radius:0;font-size:var(--size);color:var(--ink);font-weight:400}
 .setting-action:last-child{border:0;padding-bottom:0}
-.setting-action span{display:block;margin-top:4px;font-size:12px;color:var(--muted);font-weight:400}
-.settings-group.account-group{border:0}
-.current-account{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}
-.current-account b{color:var(--ink);font-weight:500}
-.account-group .setting-action{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}
 .export-status{font-size:13px;color:var(--accent)}
-.export-status:not(:empty){padding-top:16px}
+.export-status:not(:empty){padding-top:12px}
 .login{margin:auto;width:min(360px,100%);padding:32px}
 .login-mark{color:var(--accent);margin-bottom:24px}
 .login-mark .icon{width:32px;height:32px}
@@ -233,14 +232,10 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .settings-group h2{font-size:18px;line-height:1.4;font-weight:600}
 .settings-intro{margin-top:4px;margin-bottom:24px;font-size:12px;color:var(--muted)}
 .settings-group h3{margin:0 0 12px;font-size:13px;color:var(--ink);font-weight:500}
-.settings-group .theme-options{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-.settings-group .theme-options button{min-height:48px;border-radius:9px;font-size:13px;padding:8px}
-.settings-group .theme-options button[aria-pressed=true]{border-color:var(--accent);background:var(--soft);font-weight:600}
 .appearance-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:24px;padding-top:20px;border-top:1px solid var(--line)}
 .appearance-fields label{margin:0;font-size:12px;color:var(--muted)}
 .appearance-fields select{margin-top:8px;min-height:44px;padding:8px 10px;font-size:14px;color:var(--ink)}
 .data-group .settings-intro{margin-bottom:8px}
-.settings-group .setting-action{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;color:var(--ink);font-weight:400}
 .settings-group .setting-action+.setting-action{border-top:1px solid var(--line)}
 .setting-action-copy{text-align:left;min-width:0}
 .setting-action-copy b{display:block;font-size:14px;font-weight:500}
@@ -249,6 +244,5 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .account-group{margin-bottom:0}.account-group h2{margin-bottom:8px}
 .account-group .setting-action{color:var(--ink);border:0}
 .account-group .setting-action>span:last-child{font-size:22px}
-.export-status:not(:empty){padding-top:12px}
 @media(max-width:360px){.settings-group{padding:16px}.settings-group .theme-options{gap:5px}.settings-group .theme-options button{font-size:12px;padding:6px}.appearance-fields{gap:8px}}
 

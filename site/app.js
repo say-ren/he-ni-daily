@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clock=stamp=>new Date(stamp).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
 const day=stamp=>new Date(stamp).toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric'});
-let me,record,notes,offsets,fromList,requestVersion=0,noticeTimer,voiceEnabled=false,entryVoiceEnabled=false;
+let me,record,notes,offsets,fromList,requestVersion=0,noticeTimer,voiceEnabled=false,entryVoiceEnabled=false,photoNotesReady=false;
 const nameOf=id=>id==='A'?'练习':'茜茜';
 function notify(text){$('notice').textContent=text;$('notice').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('notice').hidden=true,3500)}
 async function api(path,data,progress){
@@ -56,11 +56,13 @@ function settings(){
 }
 
 function login(message=''){
-  requestVersion++;me=null;record=null;notes=[];app.replaceChildren();
+  requestVersion++;me=null;record=null;notes=[];visibleMonths=3;dayCache.clear();app.replaceChildren();
   page('login','<form class="login"><div class="login-mark">'+icon('book')+'</div><h1>和你</h1><p>两个人的日记</p>'+(message?'<p role="status">'+esc(message)+'</p>':'')+'<label>账户<select id="account"><option>练习</option><option>茜茜</option></select></label><label>密码<input id="password" type="password" required autocomplete="current-password"></label><button class="primary">登录</button></form>');
   app.querySelector('form').onsubmit=async ev=>{ev.preventDefault();try{await api('/login',{id:$('account').value,password:$('password').value});app.replaceChildren();await home()}catch(err){notify(err.message)}};
 }
-let homeSnapshot='',archive=[];
+let homeSnapshot='',archive=[],dayCache=new Map(),visibleMonths=3;
+const dayBounds=stamp=>{const d=new Date(stamp),start=new Date(d.getFullYear(),d.getMonth(),d.getDate());return [start.toISOString(),new Date(start.getTime()+86400000).toISOString()]};
+const boundsQuery=stamp=>{const [from,to]=dayBounds(stamp);return '?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to)};
 const replyDrafts=new Map();
 function hasDraft(){return window.diaryDrafts.exists(draftKey())||window.diaryDrafts.exists('voice-entry-'+me)}
 function shortDate(stamp){
@@ -83,26 +85,31 @@ async function home(background=false){
   me=feed.who;
   voiceEnabled=feed.voiceReady===true;
   entryVoiceEnabled=feed.entryVoiceReady===true;
-  let turn=me,last='';
+  photoNotesReady=feed.photoNotesReady===true;
+  let turn=me;
   if(feed.first){const f=JSON.parse(feed.first);const serial=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate());turn=(serial(new Date())-serial(new Date(f.stamp)))/86400000%2===0?f.author:(f.author==='A'?'B':'A')}
   const old=$('home'),top=old?.querySelector('.scroll')?.scrollTop||0;
   const groups=new Map();
-  const newestFirst=feed.entries.slice().sort((a,b)=>Date.parse(b.stamp)-Date.parse(a.stamp)||b.id-a.id);
-  archive=newestFirst;
-  for(const entry of newestFirst){const d=day(entry.stamp);if(!groups.has(d))groups.set(d,[]);groups.get(d).push(entry)}
+  archive=feed.archive||[];
+  for(const entry of archive){const d=day(entry.stamp);if(!groups.has(d))groups.set(d,[]);groups.get(d).push(entry)}
+  const monthOf=d=>d.toLocaleDateString('zh-CN',{year:'numeric',month:'long'});
+  const dateItems=[...groups].map(([label,items])=>({label,items,stamp:new Date(items[0].stamp)}));
+  const months=new Set(dateItems.map(v=>monthOf(v.stamp)));
+  const visibleMonthsList=[...months].slice(0,visibleMonths);
+  const visible=dateItems.filter(v=>visibleMonthsList.includes(monthOf(v.stamp)));
   let month='';
-  const days=[...groups].map(([d,items],index)=>{
-    const stamp=new Date(items[0].stamp);
-    const ym=stamp.toLocaleDateString('zh-CN',{year:'numeric',month:'long'});
+  const days=visible.map(({label,items,stamp})=>{
+    const ym=monthOf(stamp);
     const title=ym===month?'':'<h3 class="month">'+ym+'</h3>';month=ym;
     const weekday=stamp.toLocaleDateString('zh-CN',{weekday:'long'});
     return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span>'+weekday+'</span><span>'+ (relationshipDay(stamp)>0?'第 '+relationshipDay(stamp)+' 天':'')+'</span><small>'+items.length+' 条</small><i aria-hidden="true">›</i></button>'
   }).join('');
-  const partner=newestFirst.find(v=>v.author!==me);
+  const more=dateItems.length>visible.length?'<button class="date-more" data-action="moreDates">加载更早的日期</button>':'';
+  const partner=feed.latest;
   const latest=partner?'<button class="latest-entry" data-action="read:'+partner.id+'"><span class="latest-head"><b>'+nameOf(partner.author)+'最近写的'+'</b><small>'+shortDate(partner.stamp)+' · '+clock(partner.stamp)+'</small></span><span class="excerpt">'+esc(partner.preview||('语音 · '+partner.audio_seconds+'秒'))+'</span></button>':'';
-  const recentRows=feed.recent.map(r=>'<button class="reply-line" data-action="recent:'+r.entry+':'+r.start+':'+r.end+'"><span class="reply-body">'+nameOf(me==='A'?'B':'A')+'：'+esc(r.body||('语音 · '+r.audio_seconds+'秒'))+'</span><span class="reply-source">原句 · '+esc(r.quote)+'</span></button>');
+  const recentRows=feed.recent.map(r=>'<button class="reply-line" data-action="recent:'+r.entry+':'+(r.target==='photo'?'photo':r.start+':'+r.end)+'"><span class="reply-body">'+nameOf(me==='A'?'B':'A')+'：'+esc(r.body||('语音 · '+r.audio_seconds+'秒'))+'</span><span class="reply-source">'+(r.target==='photo'?'照片 · 回应':'原句 · '+esc(r.quote))+'</span></button>');
   const recent=recentRows.length?'<div class="reply-area"><div class="reply-head"><b>最近回复</b>'+(recentRows.length>1?'<button data-action="moreReplies" aria-expanded="false">更多 ›</button>':'')+'</div>'+recentRows[0]+'<div id="moreReplies" hidden>'+recentRows.slice(1).join('')+'</div></div>':'';
-  page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+'</div>');
+  page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+more+'</div>');
   const sc=$('home').querySelector('.scroll');
   sc.scrollTop=top;
 }
@@ -110,20 +117,22 @@ let readerParent='home';
 async function openDate(id){
   const version=++requestVersion;
   const selected=archive.find(v=>v.id===id);if(!selected)return;
+  const data=await api('/date/'+id+boundsQuery(selected.stamp));
+  if(version!==requestVersion)return;
   const label=day(selected.stamp);
-  const items=archive.filter(v=>day(v.stamp)===label).reverse();
+  const items=data.entries;
+  dayCache.set(id,items);
   const count=text=>Array.from(text.replace(/[\r\n]/g,'')).length;
-  await Promise.all(items.map(async v=>{
-    if(Array.from(v.preview).length===120 && count(v.preview)<=100){
-      const {entry}=await api('/entries/'+v.id);v.preview=entry.body;
-    }
-  }));
   if(version!==requestVersion)return;
   const entries=items.map(v=>{
-    const quick=count(v.preview)<=100;
+    // 当天列表只用摘要；进入全文或快速回应时再取完整正文。照片只显示小型裁切缩略图。
+    const quick=!(v.preview_truncated===true||v.preview_truncated===1)&&count(v.preview)<=100;
+    const first=v.photo_at===0;
+    const thumb=image=>v.photo?(image?'<button class="entry-thumb" data-action="dayRead:'+v.id+'" aria-label="查看照片与全文"><img src="'+esc(v.photo)+'" alt="照片" loading="lazy"></button>':'<img class="entry-thumb" src="'+esc(v.photo)+'" alt="照片" loading="lazy">'):'';
     const response='<button class="quick-reply" data-action="quickReply:'+v.id+'" aria-label="回应这条内容，'+(v.reply_count||0)+' 条回复">'+(v.reply_count?'<span>'+v.reply_count+'</span>':'')+'</button>';
-    if(v.audio_seconds)return '<div class="voice-entry '+(quick?'':'long')+'"><button class="voice-entry-author" data-action="dayRead:'+v.id+'" aria-label="查看'+nameOf(v.author)+' '+clock(v.stamp)+'的内容"><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></button><div class="voice-entry-content">'+(v.preview?'<button class="voice-entry-text" data-action="dayRead:'+v.id+'"><span class="'+(quick?'short':'excerpt')+'">'+esc(v.preview)+'</span></button>':'')+'<div class="entry-audio" data-entry="'+v.id+'"></div></div>'+(quick?response:'')+'</div>';
-    const row='<button class="entry" data-action="dayRead:'+v.id+'"><span><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></span><span class="feed-copy"><span class="'+(quick?'short':'excerpt')+'">'+esc(v.preview)+'</span></span></button>';
+    if(v.audio_seconds)return '<div class="voice-entry '+(quick?'':'long')+'"><button class="voice-entry-author" data-action="dayRead:'+v.id+'" aria-label="查看'+nameOf(v.author)+' '+clock(v.stamp)+'的内容"><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></button><div class="voice-entry-content">'+(first?thumb(true):'')+(v.preview?'<button class="voice-entry-text" data-action="dayRead:'+v.id+'"><span class="'+(quick?'short':'excerpt')+'">'+esc(v.preview)+'</span></button>':'')+(first?'':thumb(true))+'<div class="entry-audio" data-entry="'+v.id+'"></div></div>'+(quick?response:'')+'</div>';
+    const copy=(first?thumb(false):'')+'<span class="'+(quick?'short':'excerpt')+'">'+esc(v.preview)+'</span>'+(first?'':thumb(false));
+    const row='<button class="entry" data-action="dayRead:'+v.id+'"><span><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></span><span class="feed-copy">'+copy+'</span></button>';
     return quick?'<div class="quick-entry">'+row+'<button class="quick-reply" data-action="quickReply:'+v.id+'" aria-label="回应这条内容，'+(v.reply_count||0)+' 条回复" title="回应这条内容">'+(v.reply_count?'<span>'+v.reply_count+'</span>':'')+'</button></div>':row
   }).join('');
   page('datePage',header(button('‹ 日期','home'),label)+'<div class="scroll day-entries">'+entries+'</div>');
@@ -220,18 +229,23 @@ function storeReply(key,value){
   try{localStorage.setItem('reply-'+key,JSON.stringify(value))}catch{}
 }
 const readingPanel='reader';
-const replyKey=()=>[me,record.id,...offsets].join(':');
-let recentOrigin=false,dayThread=false;
+const replyKey=()=>photoThread?[me,record.id,'photo'].join(':'):[me,record.id,...offsets].join(':');
+let recentOrigin=false,dayThread=false,photoThread=false;
 async function read(id){
-  const version=++requestVersion,data=await api('/entries/'+id);if(version!==requestVersion)return;
+  const version=++requestVersion;
+  const entryRow=archive.find(v=>v.id===id);
+  const data=await api('/entries/'+id+(entryRow?boundsQuery(entryRow.stamp):''));if(version!==requestVersion)return;
   record=data.entry;notes=data.notes;
   recentOrigin=false;
   const content='<article><div id="text"></div><div id="entryAudio"></div><button id="quoteAction" data-action="selection" hidden>＋ 批注</button>'+data.additions.map(v=>'<hr><small>补记 · '+day(v.stamp)+'</small><p>'+esc(v.body)+'</p>').join('')+(me===record.author?button('＋ 补记','add'):'')+'</article>';
-  const siblings=readerParent==='datePage'?archive.filter(v=>day(v.stamp)===day(record.stamp)):archive;
+  const pageInfo=data.paging||{};
+  const siblings=readerParent==='datePage'?(pageInfo.day||[]):[
+    ...(pageInfo.newer?[pageInfo.newer]:[]),{id:record.id,stamp:record.stamp},...(pageInfo.older?[pageInfo.older]:[])
+  ];
   const position=siblings.findIndex(v=>v.id===id);
   const neighbor=(v,label)=>v?button(label,'adjacent:'+v.id):'';
   const paging='<nav class="paging" aria-label="相邻记录">'+neighbor(siblings[position+1],'‹ 上一条')+neighbor(siblings[position-1],'下一条 ›')+'</nav>';
-  const controls='<footer>'+(record.body?button('批注选中文字','selection'):button('回应这条语音','entryReply'))+button('全部批注','list')+'</footer>';
+  const controls='<footer>'+(record.body?button('批注选中文字','selection'):record.audio_seconds?button('回应这条语音','entryReply'):'')+button('全部批注','list')+'</footer>';
   page('reader',header(button(readerParent==='datePage'?'‹ 当天':'‹ 首页','readerBack'),'原文与批注')+'<div class="scroll"><div class="intro">'+day(record.stamp)+' '+clock(record.stamp)+' · '+nameOf(record.author)+'</div>'+content+paging+'</div>'+controls);
   updateMarks();
   if(record.audio)$('entryAudio').append(window.voicePlayer.create({src:record.audio,seconds:record.audio_seconds,label:nameOf(record.author)+'的语音'}));
@@ -255,7 +269,9 @@ function updateMarks(){
   if(record.photo){
     const photo=document.createElement('button');photo.className='inline-photo';photo.setAttribute('aria-label','查看大图');const img=new Image();img.src=record.photo;img.alt='记录照片';photo.append(img);
     photo.onclick=()=>{const dialog=document.createElement('dialog');dialog.className='lightbox';dialog.innerHTML='<button autofocus>关闭</button>';dialog.append(img.cloneNode());document.body.append(dialog);dialog.onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();dialog.showModal()};
-    const next=[...$('text').children].find(p=>Number(p.firstElementChild.dataset.offset)>=(record.photo_at??Infinity));$('text').insertBefore(photo,next||null)
+    const block=document.createElement('div');block.className='photo-block';block.append(photo);
+    if(photoNotesReady){const reply=document.createElement('button');reply.className='photo-reply';reply.dataset.action='photoReply';reply.textContent='回应这张照片';block.append(reply)}
+    const next=[...$('text').children].find(p=>Number(p.firstElementChild.dataset.offset)>=(record.photo_at??Infinity));$('text').insertBefore(block,next||null)
   }
 }
 function selectedQuote(){
@@ -283,12 +299,15 @@ function selection(){
   const q=selectedQuote();if(!q)return notify('长按或拖选要回应的文字');
   $('quoteAction').hidden=true;getSelection().removeAllRanges();thread(q.a,q.b,false)
 }
-function list(){const groups=new Map();for(const n of notes){const key=n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
-  const rows=[...groups.values()].sort((a,b)=>a[0].start-b[0].start).map(g=>{const n=g.at(-1);return '<button class="row" data-action="thread:'+n.start+':'+n.end+'"><strong>'+esc(record.body.slice(n.start,n.end)||'这条语音')+'</strong><small>'+g.length+' 条消息 · '+nameOf(n.author)+'：'+esc(n.body||('语音 · '+n.audio_seconds+'秒'))+'</small></button>'}).join('');
+function list(){const groups=new Map();for(const n of notes){const key=n.target==='photo'?'photo:'+(n.photo_at??0):n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
+  const rows=[...groups.values()].sort((a,b)=>(a[0].target==='photo')!==(b[0].target==='photo')?(a[0].target==='photo'?1:-1):a[0].start-b[0].start).map(g=>{const n=g.at(-1),photo=n.target==='photo';return '<button class="row" data-action="'+(photo?'photoThread':'thread:'+n.start+':'+n.end)+'"><strong>'+esc(photo?'照片':record.body.slice(n.start,n.end)||'这条语音')+'</strong><small>'+g.length+' 条消息 · '+nameOf(n.author)+'：'+esc(n.body||('语音 · '+n.audio_seconds+'秒'))+'</small></button>'}).join('');
   page('list',header(button('‹ 阅读','reader'),'全部批注')+'<div class="scroll">'+(rows||'<p class="empty">还没有批注</p>')+'</div>');
 }
-function thread(a,b,listOrigin,inDay=false){dayThread=inDay;offsets=[a,b];fromList=listOrigin;
-  page('thread',header(button('收起','backThread'),inDay?'这条的回应':'这句的对话',(inDay?button('看全文','quickRead'):button(recentOrigin?'查看原句':'回到阅读','reader')))+'<div class="quote">'+esc(record.body.slice(a,b)||('语音 · '+record.audio_seconds+'秒'))+'</div><div class="scroll" id="msgs"></div><div id="voiceComposer"></div><div id="replyStatus" class="save-feedback" role="status" hidden></div><footer><textarea id="reply" rows="1" placeholder="写回复…" maxlength="4000" aria-label="回复"></textarea>'+button('发送','send',true)+'</footer>');
+function thread(a,b,listOrigin,inDay=false,photo=false){
+  dayThread=inDay;photoThread=photo;offsets=[a,b];fromList=listOrigin;
+  const quote=photo?'<div class="quote photo-quote"><img src="'+esc(record.photo)+'" alt="照片"><span>'+day(record.stamp)+' '+clock(record.stamp)+' · '+nameOf(record.author)+'</span></div>'
+    :'<div class="quote">'+esc(record.body.slice(a,b)||('语音 · '+record.audio_seconds+'秒'))+'</div>';
+  page('thread',header(button('收起','backThread'),photo?'这张照片的对话':inDay?'这条的回应':'这句的对话',(inDay?button('看全文','quickRead'):button(recentOrigin?'查看原句':'回到阅读','reader')))+quote+'<div class="scroll" id="msgs"></div><div id="voiceComposer"></div><div id="replyStatus" class="save-feedback" role="status" hidden></div><footer><textarea id="reply" rows="1" placeholder="写回复…" maxlength="4000" aria-label="回复"></textarea>'+button('发送','send',true)+'</footer>');
   const sheet=$('thread'),underlay=$(inDay?'datePage':'reader');underlay.hidden=false;underlay.inert=true;
   sheet.setAttribute('role','dialog');sheet.setAttribute('aria-label','这句的对话');sheet.setAttribute('aria-modal','true');
   const shade=document.createElement('button');shade.className='sheet-shade';shade.dataset.action='backThread';shade.setAttribute('aria-label','收起对话');shade.tabIndex=-1; sheet.prepend(shade);
@@ -302,31 +321,41 @@ function thread(a,b,listOrigin,inDay=false){dayThread=inDay;offsets=[a,b];fromLi
   adjust();messages()
 }
 function refreshReplyCounts(){
-  const count=notes.length,row=archive.find(v=>v.id===record.id);if(row)row.reply_count=count;
+  const count=notes.length;
+  for(const list of dayCache.values()){const row=list.find(v=>v.id===record.id);if(row)row.reply_count=count}
   const bubble=document.querySelector('[data-action="quickReply:'+record.id+'"]');
   if(bubble){bubble.innerHTML=count?'<span>'+count+'</span>':'';bubble.setAttribute('aria-label','回应这条内容，'+count+' 条回复')}
 }
 function messages(){
-  const [a,b]=offsets,conversation=(dayThread?notes:notes.filter(n=>n.start===a&&n.end===b)).slice().sort((x,y)=>Date.parse(x.stamp)-Date.parse(y.stamp)||x.id-y.id);
+  const [a,b]=offsets,conversation=(dayThread?notes:photoThread?notes.filter(n=>n.target==='photo'):notes.filter(n=>(n.target||'text')==='text'&&n.start===a&&n.end===b)).slice().sort((x,y)=>Date.parse(x.stamp)-Date.parse(y.stamp)||x.id-y.id);
   $('reply').placeholder=conversation.length?'接着回复…':'写下第一句回应…';
   window.voicePlayer.pauseAll();
   $('msgs').innerHTML=conversation.map(n=>'<div class="msg '+(n.author===me?'mine':'theirs')+'"><small>'+nameOf(n.author)+' · '+shortDate(n.stamp)+' '+clock(n.stamp)+'</small>'+
-    (dayThread&&(n.start!==0||n.end!==record.body.length)?'<blockquote class="message-quote">'+esc(record.body.slice(n.start,n.end))+'</blockquote>':'')+
+    (dayThread&&(n.target==='photo'||n.start!==0||n.end!==record.body.length)?'<blockquote class="message-quote">'+esc(n.target==='photo'?'照片':record.body.slice(n.start,n.end))+'</blockquote>':'')+
     (n.body?'<div class="message-text">'+esc(n.body)+'</div>':'')+
-    (n.audio?'<div class="voice-slot" data-note="'+n.id+'"></div>':'')+'</div>').join('');
+    (n.audio||n.audio_path?'<div class="voice-slot" data-note="'+n.id+'"></div>':'')+'</div>').join('');
   for(const box of $('msgs').querySelectorAll('.voice-slot')){
     const note=conversation.find(n=>n.id===Number(box.dataset.note));
-    box.append(window.voicePlayer.create({src:note.audio,seconds:note.audio_seconds,label:nameOf(note.author)+'的语音'}));
+    box.append(window.voicePlayer.create({src:note.audio,seconds:note.audio_seconds,label:nameOf(note.author)+'的语音',
+      ...(!note.audio&&note.audio_path?{load:async()=>(await api('/note-voice/'+note.id)).audio}:{})}));
   }
   refreshReplyCounts();$('msgs').scrollTop=$('msgs').scrollHeight;
   requestAnimationFrame(()=>{if($('thread')&&!$('thread').hidden)$('msgs').scrollTop=$('msgs').scrollHeight});
 }
 
 // 在当前浏览器直接构造 PDF，图文绘入高清页面后打包下载。
-let exportingPdf=false;
+let exportingPdf=false,pdfLibPromise;
 async function loadPdfLibrary(){
-  if(!window.PDFLib)throw Error('导出组件未就绪，请刷新页面后重试');
-  return window.PDFLib;
+  if(window.PDFLib)return window.PDFLib;
+  const src=document.body.dataset.pdfLib||'vendor/pdf-lib.min.js';
+  pdfLibPromise??=new Promise((resolve,reject)=>{
+    const script=document.createElement('script'),failed=()=>Error('导出组件未就绪，请刷新页面后重试');
+    script.src=src;script.async=true;
+    script.onload=()=>window.PDFLib?resolve(window.PDFLib):reject(failed());
+    script.onerror=()=>{pdfLibPromise=null;script.remove();reject(failed())};
+    document.head.append(script);
+  });
+  return pdfLibPromise;
 }
 function downloadFile(blob,filename){
   const url=URL.createObjectURL(blob),link=document.createElement('a');
@@ -392,10 +421,10 @@ async function makeDiaryPdf(data,progress=()=>{}){
       y+=12;await text('补记 · '+day(add.stamp)+' '+clock(add.stamp),{size:13,color:'#667566'});await text(add.body);
     }
     const groups=new Map();
-    for(const n of data.notes.filter(n=>n.entry===entry.id)){const key=n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
+    for(const n of data.notes.filter(n=>n.entry===entry.id)){const key=n.target==='photo'?'photo:'+(n.photo_at??0):n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
     if(groups.size){y+=18;await need(80);await text('批注与对话',{size:15,bold:true,color:'#49634c'})}
-    for(const notes of [...groups.values()].sort((a,b)=>a[0].start-b[0].start)){
-      y+=8;await text('回应：'+(entry.body.slice(notes[0].start,notes[0].end)||'这条语音'),{size:15,color:'#526d54',indent:12});
+    for(const notes of [...groups.values()].sort((a,b)=>(a[0].target==='photo')!==(b[0].target==='photo')?(a[0].target==='photo'?1:-1):a[0].start-b[0].start)){
+      y+=8;await text('回应：'+(notes[0].target==='photo'?'照片':entry.body.slice(notes[0].start,notes[0].end)||'这条语音'),{size:15,color:'#526d54',indent:12});
       for(const n of notes.sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id)){
         await need(70);await text(author(n.author)+' · '+day(n.stamp)+' '+clock(n.stamp),{size:12,color:'#758071',indent:12});
         if(n.body)await text(n.body,{size:15,indent:12});if(n.audio_path||n.audio)await text('[语音 · '+n.audio_seconds+' 秒，请在网站播放]',{size:14,indent:12,color:'#667566'});y+=7;
@@ -421,6 +450,7 @@ async function act(action){
   const [key,x,y,z]=action.split(':');
   switch(key){
     case 'moreReplies':{const box=$('moreReplies'),toggle=$('home').querySelector('[data-action=moreReplies]');box.hidden=!box.hidden;toggle.textContent=box.hidden?'更多 ›':'收起';toggle.setAttribute('aria-expanded',String(!box.hidden));return}
+    case 'moreDates':visibleMonths+=3;return home();
     case 'settings':return settings();
     case 'home':return home();
     case 'exportPdf':return exportPdf();
@@ -444,21 +474,32 @@ async function act(action){
     case 'readerBack':return readerParent==='datePage'?show('datePage'):home();
     case 'adjacent':return read(Number(x));
     case 'read':readerParent='home';return read(Number(x));
-    case 'recent':readerParent='home';if(await read(Number(x))){recentOrigin=true;thread(Number(y),Number(z),false)}return;
+    case 'recent':readerParent='home';if(await read(Number(x))){recentOrigin=true;if(y==='photo')thread(0,0,false,false,true);else thread(Number(y),Number(z),false)}return;
     case 'bubble':return thread(Number(x),Number(y),false);
     case 'entryReply':return thread(0,record.body.length,false);
-    case 'reader':show(readingPanel);if(recentOrigin){recentOrigin=false;document.querySelector('[data-action="bubble:'+offsets.join(':')+'"]').scrollIntoView({block:'center'})}return;
+    case 'photoReply':return thread(0,0,false,false,true);
+    case 'reader':{
+      const wasPhoto=photoThread;photoThread=false;show(readingPanel);
+      if(wasPhoto)requestAnimationFrame(()=>document.querySelector('#reader .inline-photo')?.scrollIntoView({block:'center'}));
+      else if(recentOrigin){recentOrigin=false;document.querySelector('[data-action="bubble:'+offsets.join(':')+'"]').scrollIntoView({block:'center'})}
+      return;
+    }
     case 'selection':return selection();
     case 'list':return list();
     case 'thread':return thread(Number(x),Number(y),true);
-    case 'backThread':return dayThread?show('datePage'):recentOrigin?home():fromList?list():show(readingPanel);
+    case 'backThread':{
+      const wasPhoto=photoThread;if(wasPhoto)photoThread=false;
+      const result=dayThread?show('datePage'):recentOrigin?home():fromList?list():show(readingPanel);
+      if(wasPhoto)requestAnimationFrame(()=>document.querySelector('#reader .inline-photo')?.scrollIntoView({block:'center'}));
+      return result;
+    }
     case 'send':return saveAction('thread','replyStatus',async progress=>{
       const [start,end]=offsets,key=replyKey(),body=$('reply').value.trim();
       const voice=window.diaryVoice.payload();
       if(!body&&!voice)throw Error('先写点内容或录一段语音');
       const cached=storedReply(key),meta=cached.body.trim()===body&&cached.attempt?cached.attempt:attempt();
       storeReply(key,{body:$('reply').value,attempt:meta});
-      const result=await api('/notes',{entry:record.id,start,end,body,...(voice||{}),...meta},progress);
+      const result=await api('/notes',{entry:record.id,start,end,body,...(photoThread?{target:'photo',photo_at:record.photo_at??0}:{}),...(voice||{}),...meta},progress);
       await window.diaryVoice.clear().catch(()=>{});
       replyDrafts.delete(key);try{localStorage.removeItem('reply-'+key)}catch{}
       $('reply').value='';$('reply').style.height='auto';
