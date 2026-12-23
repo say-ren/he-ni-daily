@@ -56,11 +56,13 @@ function settings(){
 }
 
 function login(message=''){
-  requestVersion++;me=null;record=null;notes=[];app.replaceChildren();
+  requestVersion++;me=null;record=null;notes=[];visibleMonths=3;dayCache.clear();app.replaceChildren();
   page('login','<form class="login"><div class="login-mark">'+icon('book')+'</div><h1>和你</h1><p>两个人的日记</p>'+(message?'<p role="status">'+esc(message)+'</p>':'')+'<label>账户<select id="account"><option>练习</option><option>茜茜</option></select></label><label>密码<input id="password" type="password" required autocomplete="current-password"></label><button class="primary">登录</button></form>');
   app.querySelector('form').onsubmit=async ev=>{ev.preventDefault();try{await api('/login',{id:$('account').value,password:$('password').value});app.replaceChildren();await home()}catch(err){notify(err.message)}};
 }
-let homeSnapshot='',archive=[];
+let homeSnapshot='',archive=[],dayCache=new Map(),visibleMonths=3;
+const dayBounds=stamp=>{const d=new Date(stamp),start=new Date(d.getFullYear(),d.getMonth(),d.getDate());return [start.toISOString(),new Date(start.getTime()+86400000).toISOString()]};
+const boundsQuery=stamp=>{const [from,to]=dayBounds(stamp);return '?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to)};
 const replyDrafts=new Map();
 function hasDraft(){return window.diaryDrafts.exists(draftKey())||window.diaryDrafts.exists('voice-entry-'+me)}
 function shortDate(stamp){
@@ -83,26 +85,30 @@ async function home(background=false){
   me=feed.who;
   voiceEnabled=feed.voiceReady===true;
   entryVoiceEnabled=feed.entryVoiceReady===true;
-  let turn=me,last='';
+  let turn=me;
   if(feed.first){const f=JSON.parse(feed.first);const serial=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate());turn=(serial(new Date())-serial(new Date(f.stamp)))/86400000%2===0?f.author:(f.author==='A'?'B':'A')}
   const old=$('home'),top=old?.querySelector('.scroll')?.scrollTop||0;
   const groups=new Map();
-  const newestFirst=feed.entries.slice().sort((a,b)=>Date.parse(b.stamp)-Date.parse(a.stamp)||b.id-a.id);
-  archive=newestFirst;
-  for(const entry of newestFirst){const d=day(entry.stamp);if(!groups.has(d))groups.set(d,[]);groups.get(d).push(entry)}
+  archive=feed.archive||[];
+  for(const entry of archive){const d=day(entry.stamp);if(!groups.has(d))groups.set(d,[]);groups.get(d).push(entry)}
+  const monthOf=d=>d.toLocaleDateString('zh-CN',{year:'numeric',month:'long'});
+  const dateItems=[...groups].map(([label,items])=>({label,items,stamp:new Date(items[0].stamp)}));
+  const months=new Set(dateItems.map(v=>monthOf(v.stamp)));
+  const visibleMonthsList=[...months].slice(0,visibleMonths);
+  const visible=dateItems.filter(v=>visibleMonthsList.includes(monthOf(v.stamp)));
   let month='';
-  const days=[...groups].map(([d,items],index)=>{
-    const stamp=new Date(items[0].stamp);
-    const ym=stamp.toLocaleDateString('zh-CN',{year:'numeric',month:'long'});
+  const days=visible.map(({label,items,stamp})=>{
+    const ym=monthOf(stamp);
     const title=ym===month?'':'<h3 class="month">'+ym+'</h3>';month=ym;
     const weekday=stamp.toLocaleDateString('zh-CN',{weekday:'long'});
     return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span>'+weekday+'</span><span>'+ (relationshipDay(stamp)>0?'第 '+relationshipDay(stamp)+' 天':'')+'</span><small>'+items.length+' 条</small><i aria-hidden="true">›</i></button>'
   }).join('');
-  const partner=newestFirst.find(v=>v.author!==me);
+  const more=dateItems.length>visible.length?'<button class="date-more" data-action="moreDates">加载更早的日期</button>':'';
+  const partner=feed.latest;
   const latest=partner?'<button class="latest-entry" data-action="read:'+partner.id+'"><span class="latest-head"><b>'+nameOf(partner.author)+'最近写的'+'</b><small>'+shortDate(partner.stamp)+' · '+clock(partner.stamp)+'</small></span><span class="excerpt">'+esc(partner.preview||('语音 · '+partner.audio_seconds+'秒'))+'</span></button>':'';
   const recentRows=feed.recent.map(r=>'<button class="reply-line" data-action="recent:'+r.entry+':'+r.start+':'+r.end+'"><span class="reply-body">'+nameOf(me==='A'?'B':'A')+'：'+esc(r.body||('语音 · '+r.audio_seconds+'秒'))+'</span><span class="reply-source">原句 · '+esc(r.quote)+'</span></button>');
   const recent=recentRows.length?'<div class="reply-area"><div class="reply-head"><b>最近回复</b>'+(recentRows.length>1?'<button data-action="moreReplies" aria-expanded="false">更多 ›</button>':'')+'</div>'+recentRows[0]+'<div id="moreReplies" hidden>'+recentRows.slice(1).join('')+'</div></div>':'';
-  page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+'</div>');
+  page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+more+'</div>');
   const sc=$('home').querySelector('.scroll');
   sc.scrollTop=top;
 }
@@ -110,8 +116,11 @@ let readerParent='home';
 async function openDate(id){
   const version=++requestVersion;
   const selected=archive.find(v=>v.id===id);if(!selected)return;
+  const data=await api('/date/'+id+boundsQuery(selected.stamp));
+  if(version!==requestVersion)return;
   const label=day(selected.stamp);
-  const items=archive.filter(v=>day(v.stamp)===label).reverse();
+  const items=data.entries;
+  dayCache.set(id,items);
   const count=text=>Array.from(text.replace(/[\r\n]/g,'')).length;
   if(version!==requestVersion)return;
   const entries=items.map(v=>{
@@ -219,11 +228,16 @@ const readingPanel='reader';
 const replyKey=()=>[me,record.id,...offsets].join(':');
 let recentOrigin=false,dayThread=false;
 async function read(id){
-  const version=++requestVersion,data=await api('/entries/'+id);if(version!==requestVersion)return;
+  const version=++requestVersion;
+  const entryRow=archive.find(v=>v.id===id);
+  const data=await api('/entries/'+id+(entryRow?boundsQuery(entryRow.stamp):''));if(version!==requestVersion)return;
   record=data.entry;notes=data.notes;
   recentOrigin=false;
   const content='<article><div id="text"></div><div id="entryAudio"></div><button id="quoteAction" data-action="selection" hidden>＋ 批注</button>'+data.additions.map(v=>'<hr><small>补记 · '+day(v.stamp)+'</small><p>'+esc(v.body)+'</p>').join('')+(me===record.author?button('＋ 补记','add'):'')+'</article>';
-  const siblings=readerParent==='datePage'?archive.filter(v=>day(v.stamp)===day(record.stamp)):archive;
+  const pageInfo=data.paging||{};
+  const siblings=readerParent==='datePage'?(pageInfo.day||[]):[
+    ...(pageInfo.newer?[pageInfo.newer]:[]),{id:record.id,stamp:record.stamp},...(pageInfo.older?[pageInfo.older]:[])
+  ];
   const position=siblings.findIndex(v=>v.id===id);
   const neighbor=(v,label)=>v?button(label,'adjacent:'+v.id):'';
   const paging='<nav class="paging" aria-label="相邻记录">'+neighbor(siblings[position+1],'‹ 上一条')+neighbor(siblings[position-1],'下一条 ›')+'</nav>';
@@ -298,7 +312,8 @@ function thread(a,b,listOrigin,inDay=false){dayThread=inDay;offsets=[a,b];fromLi
   adjust();messages()
 }
 function refreshReplyCounts(){
-  const count=notes.length,row=archive.find(v=>v.id===record.id);if(row)row.reply_count=count;
+  const count=notes.length;
+  for(const list of dayCache.values()){const row=list.find(v=>v.id===record.id);if(row)row.reply_count=count}
   const bubble=document.querySelector('[data-action="quickReply:'+record.id+'"]');
   if(bubble){bubble.innerHTML=count?'<span>'+count+'</span>':'';bubble.setAttribute('aria-label','回应这条内容，'+count+' 条回复')}
 }
@@ -426,6 +441,7 @@ async function act(action){
   const [key,x,y,z]=action.split(':');
   switch(key){
     case 'moreReplies':{const box=$('moreReplies'),toggle=$('home').querySelector('[data-action=moreReplies]');box.hidden=!box.hidden;toggle.textContent=box.hidden?'更多 ›':'收起';toggle.setAttribute('aria-expanded',String(!box.hidden));return}
+    case 'moreDates':visibleMonths+=3;return home();
     case 'settings':return settings();
     case 'home':return home();
     case 'exportPdf':return exportPdf();

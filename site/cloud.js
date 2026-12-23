@@ -70,6 +70,9 @@ window.cloudApi = (() => {
   }
   const photoUrl=path=>signedUrl('photos',path);
   const shortText=body=>Array.from(body.replace(/[\r\n]/g,'')).length<=100;
+  const previewOf=body=>shortText(body)?body:Array.from(body).slice(0,120).join('');
+  const dayBounds=stamp=>{const d=new Date(stamp),start=new Date(d.getFullYear(),d.getMonth(),d.getDate());return [start.toISOString(),new Date(start.getTime()+86400000).toISOString()]};
+  const routeOf=path=>new URL(path,'http://localhost').pathname,paramsOf=path=>new URL(path,'http://localhost').searchParams;
   async function noteMedia(note){return note.audio_path?{...note,audio:await signedUrl('voices',note.audio_path)}:note}
   async function safeNoteMedia(note){
     try{return await noteMedia(note)}
@@ -145,12 +148,14 @@ window.cloudApi = (() => {
     }
     await authorize();
     if (path === '/entries' && !data) {
-      const [entries, membership, replies] = await Promise.all([
-        table('entries', 'select=*&order=stamp.desc,id.desc'),
-        table('members', 'select=slot'),
-        table('notes', 'select=*,entries(body,stamp)&order=id.desc')
-      ]);
+      const membership=await table('members','select=slot');
       if (!membership.length) throw new Error('此账户尚未授权');
+      const who=membership[0].slot,other=who==='A'?'B':'A';slot=who;
+      const [archive,latestRows,replies]=await Promise.all([
+        table('entries','select=id,stamp&order=stamp.desc,id.desc'),
+        table('entries','select=id,author,stamp,body,audio_seconds&author=eq.'+other+'&order=stamp.desc,id.desc&limit=1'),
+        table('notes','select=*,entries(body,stamp)&author=eq.'+other+'&order=id.desc&limit=60')
+      ]);
       if(!voiceReady){
         try{await request('/rest/v1/notes?select=audio_path,audio_seconds&limit=0');voiceReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
@@ -159,23 +164,28 @@ window.cloudApi = (() => {
         try{await request('/rest/v1/entries?select=audio_path,audio_seconds&limit=0');entryVoiceReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
       }
-      const counts=new Map();for(const n of replies)counts.set(n.entry,(counts.get(n.entry)||0)+1);
-      const who = membership[0].slot, seen = new Set();slot=who;
-      const recent = replies.filter(n => {
-        const key = [n.entry,n.start,n.end].join(':');
-        if (n.author === who || seen.has(key)) return false;
-        seen.add(key); return true;
-      }).slice(0,3).map(n => ({
-        ...n, quote: n.entries.body.slice(n.start,n.end)||'这条语音', written: n.entries.stamp
-      }));
+      const seen=new Set();
+      const recent=replies.filter(n=>{
+        const key=[n.entry,n.start,n.end].join(':');
+        if(seen.has(key))return false;
+        seen.add(key);return true;
+      }).slice(0,3).map(n=>({...n,quote:n.entries.body.slice(n.start,n.end)||'这条语音',written:n.entries.stamp}));
+      const latestRow=latestRows[0];
+      const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,audio_seconds:latestRow.audio_seconds,
+        preview:previewOf(latestRow.body),preview_truncated:!shortText(latestRow.body)}:null;
       return {
-        who, recent, voiceReady, entryVoiceReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
-        entries: entries.map(({body,...entry}) => ({
-          ...entry,reply_count:counts.get(entry.id)||0,
-          preview: shortText(body)?body:Array.from(body).slice(0,120).join(''),
-          preview_truncated: !shortText(body)
-        }))
+        who, recent, latest, voiceReady, entryVoiceReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
+        archive
       };
+    }
+    if(/^\/date\/\d+$/.test(routeOf(path))){
+      const id=Number(routeOf(path).split('/')[2]),q=paramsOf(path);
+      const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds((await table('entries','id=eq.'+id+'&select=stamp'))[0]?.stamp);
+      const rows=await table('entries','select=id,author,stamp,body,audio_seconds&stamp=gte.'+encodeURIComponent(from)+'&stamp=lt.'+encodeURIComponent(to)+'&order=stamp.asc,id.asc');
+      const notes=rows.length?await table('notes','select=entry&entry=in.('+rows.map(r=>r.id).join(',')+')'):[];
+      const counts=new Map();for(const n of notes)counts.set(n.entry,(counts.get(n.entry)||0)+1);
+      return {from,to,entries:rows.map(({body,...item})=>({...item,reply_count:counts.get(item.id)||0,
+        preview:previewOf(body),preview_truncated:!shortText(body)}))};
     }
     if(/^\/entry-voice\/\d+$/.test(path)){
       const [row]=await table('entries','id=eq.'+Number(path.split('/')[2])+'&select=audio_path,audio_seconds');
@@ -187,16 +197,21 @@ window.cloudApi = (() => {
       if(!row?.audio_path)throw Error('语音不存在');
       return {audio:await signedUrl('voices',row.audio_path),audio_seconds:row.audio_seconds};
     }
-    if (/^\/entries\/\d+$/.test(path)) {
-      const id = Number(path.split('/')[2]);
-      const [rows, notes, additions] = await Promise.all([
+    if (/^\/entries\/\d+$/.test(routeOf(path))) {
+      const id = Number(routeOf(path).split('/')[2]);
+      const [rows, notes, additions, all] = await Promise.all([
         table('entries', 'id=eq.' + id),
         table('notes', 'entry=eq.' + id + '&order=id.asc'),
-        table('additions', 'entry=eq.' + id + '&order=id.asc')
+        table('additions', 'entry=eq.' + id + '&order=id.asc'),
+        table('entries','select=id,stamp&order=stamp.desc,id.desc')
       ]);
       if (!rows.length) throw new Error('内容不存在');
       const entry = rows[0]; entry.photo = await photoUrl(entry.photo);entry.audio=entry.audio_path?await signedUrl('voices',entry.audio_path):null;
-      return { entry, notes:await Promise.all(notes.map(safeNoteMedia)), additions };
+      const q=paramsOf(path);
+      const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds(entry.stamp);
+      const pos=all.findIndex(v=>v.id===id);
+      return { entry, notes:await Promise.all(notes.map(safeNoteMedia)), additions,
+        paging:{day:all.filter(v=>Date.parse(v.stamp)>=Date.parse(from)&&Date.parse(v.stamp)<Date.parse(to)),newer:all[pos-1]||null,older:all[pos+1]||null} };
     }
     if(['/entries','/notes','/additions'].includes(path)&&data){
       if(!data.body?.trim()&&!(['/notes','/entries'].includes(path)&&data.audio))throw Error('先写点内容再发送');

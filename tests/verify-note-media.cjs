@@ -37,7 +37,7 @@ const fakeFetch=async(input,options={})=>{
 const sandbox={
   window:{journalCloud:{url,key:'pub',accounts:{'练习':'a@example.com'}}},
   sessionStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
-  fetch:fakeFetch,crypto,AbortSignal,console
+  fetch:fakeFetch,crypto,AbortSignal,URL,console
 };
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'site','cloud.js'),'utf8'),sandbox);

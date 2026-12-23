@@ -28,7 +28,7 @@ function createApi({uploadStatus=409,insertStatus=400,referenced=false}={}){
   const sandbox={
     window:{journalCloud:{url,key:'pub',accounts:{}}},
     sessionStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
-    fetch:fakeFetch,crypto,AbortSignal,console
+    fetch:fakeFetch,crypto,AbortSignal,URL,console
   };
   vm.createContext(sandbox);
   vm.runInContext(cloudSrc,sandbox);

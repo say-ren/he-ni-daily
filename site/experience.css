@@ -66,6 +66,7 @@ h3{font-size:var(--size);font-weight:500}
 .date-link span{font-size:12px;color:var(--muted)}
 .date-link small{font-size:12px;text-align:right}
 .date-link i{font:20px/1 sans-serif;color:var(--muted);text-align:right}
+.date-more{display:block;width:100%;min-height:52px;padding:12px 0;border:0;border-top:1px solid var(--line);border-radius:0;background:none;color:var(--accent);font-size:13px;text-align:center}
 .day-entries{padding:8px 24px 32px}
 .entry{display:grid;grid-template-columns:52px minmax(0,1fr);gap:16px;align-items:start;text-align:left;padding:24px 0;width:100%;border-bottom:1px solid var(--line);border-radius:0;color:var(--ink)}
 .time{font-size:13px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--accent);line-height:1.7}

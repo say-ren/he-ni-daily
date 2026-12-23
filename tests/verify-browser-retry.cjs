@@ -145,7 +145,10 @@ class CDP{
     for(let i=0;i<80&&document.querySelector('#home').hidden;i++)await new Promise(r=>setTimeout(r,100));
     window.fetch=original;
     const feed=await(await fetch('/entries')).json();
-    const matches=feed.entries.filter(e=>e.preview==='实测照片语音重试');
+    const d=new Date(feed.archive[0].stamp),s=new Date(d.getFullYear(),d.getMonth(),d.getDate());
+    const q='?from='+encodeURIComponent(s.toISOString())+'&to='+encodeURIComponent(new Date(s.getTime()+86400000).toISOString());
+    const day=await(await fetch('/date/'+feed.archive[0].id+q)).json();
+    const matches=day.entries.filter(e=>e.preview==='实测照片语音重试');
     const detail=matches.length?await(await fetch('/entries/'+matches[0].id)).json():null;
     return {photoReady,failed,draftKept,entriesCalls,lastStatus:window.__lastStatus,count:matches.length,hasPhoto:!!detail?.entry?.photo,hasAudio:!!detail?.entry?.audio,audioSeconds:detail?.entry?.audio_seconds};
   `);

@@ -31,8 +31,8 @@ const waitForExit=proc=>new Promise(resolve=>{
   const post=await fetch(base+'/entries',{method:'POST',headers:{'Content-Type':'application/json',cookie,origin:base},body:JSON.stringify({body})});
   assert.equal(post.status,201,'写入应成功');
   const created=await post.json();
-  const feed=await(await fetch(base+'/entries',{headers:{cookie}})).json();
-  const row=feed.entries.find(e=>e.id===created.id);
+  const dayRows=async id=>{const e=await(await fetch(base+'/entries/'+id,{headers:{cookie}})).json();const d=new Date(e.entry.stamp),s=new Date(d.getFullYear(),d.getMonth(),d.getDate()),q='?from='+encodeURIComponent(s.toISOString())+'&to='+encodeURIComponent(new Date(s.getTime()+86400000).toISOString());return (await(await fetch(base+'/date/'+id+q,{headers:{cookie}})).json()).entries};
+  const row=(await dayRows(created.id)).find(e=>e.id===created.id);
   assert.equal(row.preview_truncated,false,'100 个 emoji 应判为短内容，且字段为布尔值');
   assert.equal(row.preview,body,'短内容 preview 应是完整原文');
   // 超过 100 字且换行较多：摘要去换行后不足 100 字，但原文仍是长内容。
@@ -40,7 +40,7 @@ const waitForExit=proc=>new Promise(resolve=>{
   const longPost=await fetch(base+'/entries',{method:'POST',headers:{'Content-Type':'application/json',cookie,origin:base},body:JSON.stringify({body:longBody})});
   assert.equal(longPost.status,201,'长内容写入应成功');
   const longCreated=await longPost.json();
-  const longRow=(await(await fetch(base+'/entries',{headers:{cookie}})).json()).entries.find(e=>e.id===longCreated.id);
+  const longRow=(await dayRows(longCreated.id)).find(e=>e.id===longCreated.id);
   assert.equal(longRow.preview_truncated,true,'换行多的长内容必须判为截断，且字段为布尔值');
   assert.ok(Array.from(longRow.preview.replace(/[\r\n]/g,'')).length<=100,'该场景摘要去换行后确实不足 100 字');
   const appSrc=fs.readFileSync(path.join(root,'site','app.js'),'utf8');
@@ -54,7 +54,7 @@ const waitForExit=proc=>new Promise(resolve=>{
   const shortPost=await fetch(base+'/entries',{method:'POST',headers:{'Content-Type':'application/json',cookie,origin:base},body:JSON.stringify({body:shortMultiLine})});
   assert.equal(shortPost.status,201,'短文字多行内容写入应成功');
   const shortCreated=await shortPost.json();
-  const shortRow=(await(await fetch(base+'/entries',{headers:{cookie}})).json()).entries.find(e=>e.id===shortCreated.id);
+  const shortRow=(await dayRows(shortCreated.id)).find(e=>e.id===shortCreated.id);
   assert.equal(shortRow.preview_truncated,false,'短文字多行内容应判为未截断');
   assert.equal(shortRow.preview,shortMultiLine.trim(),'短文字多行内容在日期页必须显示完整正文，不能截掉末尾（本地写入会 trim）');
   assert.equal(quick(shortRow),true,'日期页应把短文字多行内容判为可快速回应');
