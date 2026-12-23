@@ -21,8 +21,20 @@ function checkMigration(){
   assert.match(sql,/create policy cleanup_voices on storage\.objects for delete/);
   assert.match(sql,/jsonb_array_elements\(coalesce\(parts,'\[\]'::jsonb\)\)/,'纯语音片段日记应仍能 0/0 回应');
   assert.match(sql,/to_jsonb\(new\)/,'校验函数应兼容 photo-notes.sql 尚未执行的情况');
-  assert.match(sql,/-- 回退/);assert.match(sql,/drop column if exists segments/);
-  console.log('OK: 迁移脚本结构、RLS/Storage 策略与回退说明');
+  assert.match(sql,/public\.my_slot\(\) is not null/,'清理策略应限授权成员');
+  assert.match(sql,/to_jsonb\(e\)->'segments'/,'清理策略应检查日记片段引用');
+  assert.match(sql,/e\.audio_path=name/,'清理策略应检查旧单段语音引用');
+  assert.match(sql,/n\.audio_path=name/,'清理策略应检查批注语音引用');
+  assert.match(sql,/最后执行/);assert.match(sql,/再重跑本文件以恢复兼容函数/);
+  assert.match(sql,/-- 回退/);
+  assert.match(sql,/entry-segments-rollback\.sql/,'文件头应指向可直接执行的回退脚本');
+  const rollback=fs.readFileSync(path.join(root,'cloud','entry-segments-rollback.sql'),'utf8');
+  assert.match(rollback,/^begin;/m);assert.match(rollback,/^commit;/m);
+  assert.match(rollback,/create or replace function public\.validate_note_range\(\) returns trigger/);
+  assert.match(rollback,/jsonb_array_length\(segments\)>0/,'回退脚本应含阻止回退的空正文记录检查');
+  assert.match(rollback,/drop column if exists segments/,'回退脚本应删除片段列');
+  assert.match(rollback,/to_jsonb\(new\)/,'回退脚本应含完整的函数恢复体');
+  console.log('OK: 迁移脚本结构、RLS/Storage 策略、执行顺序与完整回退脚本');
 }
 
 async function verifyCloud(){
