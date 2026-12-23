@@ -54,24 +54,32 @@ function audioFields(data){
   if(audio&&(typeof audio!=='string'||!/^data:audio\/(webm|mp4|ogg|wav|x-wav)(;codecs=[^;,]+)?;base64,[A-Za-z0-9+/]+=*$/.test(audio)||Buffer.from(audio.split(',')[1],'base64').length>4000000||!Number.isInteger(seconds)||seconds<1||seconds>120))fail(400,'语音格式或长度无效');
   return {audio,seconds:audio?seconds:null};
 }
-// 旧日记的单段语音折叠为文末的一个兼容片段；旧行本身不改写。
+// 片段数组顺序即创作顺序。旧日记的照片与单段语音折算成兼容片段，旧行本身不改写。
 function segmentsOf(row){
   const body=row.body||'';let list=[];
   try{list=JSON.parse(row.segments||'[]')}catch{}
   if(!Array.isArray(list))list=[];
-  list=list.filter(s=>s&&Number.isSafeInteger(s.position)&&typeof s.audio==='string')
-    .map(s=>({position:Math.max(0,Math.min(body.length,s.position)),audio:s.audio,audio_seconds:s.audio_seconds,legacy:false}));
-  if(row.audio)list.push({position:body.length,audio:row.audio,audio_seconds:row.audio_seconds,legacy:true});
-  return list.sort((a,b)=>a.position-b.position||(a.legacy?1:0)-(b.legacy?1:0));
+  const clamp=p=>Math.max(0,Math.min(body.length,p));
+  list=list.filter(s=>s&&Number.isSafeInteger(s.position)&&(s.kind==='photo'||s.kind==='voice'))
+    .map(s=>s.kind==='photo'?{kind:'photo',position:clamp(s.position)}
+      :{kind:'voice',position:clamp(s.position),audio:s.audio,audio_seconds:s.audio_seconds});
+  if(!list.length&&(row.photo||row.audio)){
+    if(row.photo)list.push({kind:'photo',position:clamp(row.photo_at??body.length)});
+    if(row.audio)list.push({kind:'voice',position:body.length,audio:row.audio,audio_seconds:row.audio_seconds,legacy:true});
+    list.sort((a,b)=>a.position-b.position||(a.kind==='photo'?-1:1)-(b.kind==='photo'?-1:1));
+  }
+  return list.map((s,i)=>({...s,index:s.kind==='voice'?list.slice(0,i).filter(v=>v.kind==='voice').length:-1}));
 }
 function segmentFields(data,body){
   if(data.segments===undefined)return null;
-  if(!Array.isArray(data.segments)||data.segments.length>20)fail(400,'语音片段格式无效');
+  if(!Array.isArray(data.segments)||data.segments.length>20)fail(400,'内容片段格式无效');
   return data.segments.map(s=>{
-    if(!s||!Number.isSafeInteger(s.position)||s.position<0||s.position>body.length)fail(400,'语音片段位置无效');
+    if(!s||!Number.isSafeInteger(s.position)||s.position<0||s.position>body.length)fail(400,'内容片段位置无效');
+    if(s.kind==='photo')return {kind:'photo',position:s.position};
+    if(s.kind!=='voice')fail(400,'内容片段类型无效');
     const {audio,seconds}=audioFields({audio:s.audio,audio_seconds:s.audio_seconds});
     if(!audio)fail(400,'语音片段内容无效');
-    return {position:s.position,audio,audio_seconds:seconds};
+    return {kind:'voice',position:s.position,audio,audio_seconds:seconds};
   });
 }
 function clean(value,max) {
@@ -139,14 +147,16 @@ const server=http.createServer(async(req,res)=>{
         (SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count
         FROM entries WHERE julianday(stamp)>=julianday(?) AND julianday(stamp)<julianday(?) ORDER BY stamp ASC,id ASC`).all(from,to);
       return json(res,200,{stamp:selected.stamp,from,to,entries:rows.map(({preview_truncated,segments,body,audio,audio_seconds,...item})=>{
-        const voice=segmentsOf({body,segments,audio,audio_seconds}).map((s,i)=>({index:i,position:s.position,audio_seconds:s.audio_seconds}));
-        return {...item,audio_seconds,preview_truncated:Boolean(preview_truncated),voice_segments:voice};
+        const voice=segmentsOf({body,segments,audio,audio_seconds,photo:item.photo,photo_at:item.photo_at})
+          .filter(s=>s.kind==='voice').map(s=>({index:s.index,position:s.position,audio_seconds:s.audio_seconds}));
+        return {...item,audio_seconds:audio_seconds??voice[0]?.audio_seconds??null,
+          preview_truncated:Boolean(preview_truncated),voice_segments:voice};
       })});
     }
     if(req.method==='GET' && /^\/entry-voice\/\d+(?:\/\d+)?$/.test(route)){
       const [,,id,index]=route.split('/');
-      const row=db.prepare('SELECT body,audio,audio_seconds,segments FROM entries WHERE id=?').get(Number(id));
-      const part=row?segmentsOf(row)[Number(index||0)]:null;
+      const row=db.prepare('SELECT body,audio,audio_seconds,segments,photo,photo_at FROM entries WHERE id=?').get(Number(id));
+      const part=row?segmentsOf(row).filter(s=>s.kind==='voice')[Number(index||0)]:null;
       if(!part)fail(404,'语音不存在');return json(res,200,{audio:part.audio,audio_seconds:part.audio_seconds});
     }
     if(req.method==='GET' && /^\/note-voice\/\d+$/.test(route)){

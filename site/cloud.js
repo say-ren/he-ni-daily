@@ -79,25 +79,35 @@ window.cloudApi = (() => {
     catch{return {...note,audio:null}} // 签名失败不影响已保存的批注，播放时再取链接
   }
   const duplicateUpload=error=>error?.status===409||String(error?.code)==='409'||error?.code==='Duplicate';
-  // 片段按 position 排序，同位置按原数组顺序；旧单段语音折叠到文末，与旧阅读页一致。
+  // 片段数组顺序即创作顺序（kind='photo' 只标记位置，kind='voice' 带私有桶路径）。
+  // 旧日记由 photo/audio_path 折算成兼容片段：照片按 photo_at，旧单段语音放文末。
   function segmentOrder(row){
-    const body=row.body||'',list=[];
-    if(Array.isArray(row.segments))row.segments.forEach((s,i)=>{
-      if(!s||typeof s.path!=='string')return;
-      list.push({position:Math.max(0,Math.min(body.length,Number(s.position)||0)),path:s.path,
-        audio_seconds:s.seconds,legacy:false,order:i});
+    const body=row.body||'',clamp=p=>Math.max(0,Math.min(body.length,Number(p)||0)),list=[];
+    if(Array.isArray(row.segments))row.segments.forEach(s=>{
+      if(!s||!Number.isFinite(Number(s.position)))return;
+      const kind=s.kind||'voice';
+      if(kind==='photo')list.push({kind:'photo',position:clamp(s.position),legacy:false});
+      else if(kind==='voice'&&typeof s.path==='string')
+        list.push({kind:'voice',position:clamp(s.position),path:s.path,audio_seconds:s.seconds,legacy:false});
     });
-    if(row.audio_path)list.push({position:body.length,path:row.audio_path,audio_seconds:row.audio_seconds,legacy:true,order:10000});
-    return list.sort((a,b)=>a.position-b.position||a.legacy-b.legacy||a.order-b.order)
-      .map((s,i)=>({...s,index:i}));
+    if(!list.length&&(row.photo||row.audio_path)){
+      if(row.photo)list.push({kind:'photo',position:clamp(row.photo_at??body.length),legacy:true});
+      if(row.audio_path)list.push({kind:'voice',position:body.length,path:row.audio_path,
+        audio_seconds:row.audio_seconds,legacy:true});
+      list.sort((a,b)=>a.position-b.position||(a.kind==='photo'?-1:1)-(b.kind==='photo'?-1:1));
+    }
+    let voiceIndex=0;
+    return list.map((s,order)=>({...s,order,index:s.kind==='voice'?voiceIndex++:-1}));
   }
-  const voiceSegments=row=>segmentOrder(row).map(({index,position,audio_seconds})=>({index,position,audio_seconds}));
+  const voiceSegments=row=>segmentOrder(row).filter(s=>s.kind==='voice')
+    .map(({index,position,audio_seconds})=>({index,position,audio_seconds}));
   async function safeSigned(path){try{return await signedUrl('voices',path)}catch{return null}}
   async function entrySegments(row){
     const parts=[];
-    for(const s of segmentOrder(row))parts.push({...s,audio:await safeSigned(s.path)});
-    return parts.map(({order,...s})=>({position:s.position,audio:s.audio,audio_seconds:s.audio_seconds,
-      audio_path:s.path,legacy:s.legacy,index:s.index}));
+    for(const s of segmentOrder(row))parts.push({kind:s.kind,position:s.position,index:s.index,
+      audio:s.kind==='voice'?await safeSigned(s.path):null,
+      audio_seconds:s.audio_seconds??null,audio_path:s.path??null,legacy:s.legacy});
+    return parts;
   }
   async function uploadPhoto(data,progress){
     if(!data.photo)return {path:null,owned:false};
@@ -136,7 +146,10 @@ window.cloudApi = (() => {
     const owned=[],parts=[];
     for(let i=0;i<data.segments.length;i++){
       const s=data.segments[i],body=data.body||'';
-      if(!s||!Number.isSafeInteger(s.position)||s.position<0||s.position>body.length)throw Error('语音片段位置无效');
+      if(!s||!Number.isSafeInteger(s.position)||s.position<0||s.position>body.length)throw Error('内容片段位置无效');
+      const kind=s.kind||'voice';
+      if(kind==='photo'){parts.push({kind:'photo',position:s.position});continue}
+      if(kind!=='voice')throw Error('内容片段类型无效');
       if(!s.audio?.startsWith('data:audio/')||!Number.isInteger(s.audio_seconds)||s.audio_seconds<1||s.audio_seconds>120)throw Error('语音格式或时长无效');
       const blob=await(await fetch(s.audio)).blob(),mime=blob.type.split(';')[0];
       const ext={'audio/webm':'webm','audio/mp4':'mp4','audio/ogg':'ogg','audio/wav':'wav','audio/x-wav':'wav'}[mime];
@@ -147,7 +160,7 @@ window.cloudApi = (() => {
         await request('/storage/v1/object/voices/'+file,{method:'POST',headers:{'Content-Type':mime},body:blob});
         owned.push({bucket:'voices',path:file});
       }catch(error){if(!(data.clientId&&duplicateUpload(error)))throw error}
-      parts.push({position:s.position,path:file,seconds:s.audio_seconds});
+      parts.push({kind:'voice',position:s.position,path:file,seconds:s.audio_seconds});
     }
     return {fields:{segments:parts},owned};
   }
@@ -240,7 +253,7 @@ window.cloudApi = (() => {
       const notes=rows.length?await table('notes','select=entry&entry=in.('+rows.map(r=>r.id).join(',')+')'):[];
       const counts=new Map();for(const n of notes)counts.set(n.entry,(counts.get(n.entry)||0)+1);
       return {from,to,entries:await Promise.all(rows.map(async({body,audio_path,segments,...item})=>({...item,
-        audio_seconds:item.audio_seconds??segmentOrder({body,audio_path,segments})[0]?.audio_seconds??null,
+        audio_seconds:item.audio_seconds??segmentOrder({body,audio_path,segments}).filter(s=>s.kind==='voice')[0]?.audio_seconds??null,
         voice_segments:voiceSegments({body,audio_path,segments}),
         photo:item.photo?await photoUrl(item.photo):null,reply_count:counts.get(item.id)||0,
         preview:previewOf(body),preview_truncated:!shortText(body)})))};
@@ -248,7 +261,7 @@ window.cloudApi = (() => {
     if(/^\/entry-voice\/\d+(?:\/\d+)?$/.test(routeOf(path))){
       const [,,id,index]=routeOf(path).split('/');
       const [row]=await table('entries','id=eq.'+Number(id)+'&select=body,audio_path,audio_seconds'+(segmentsReady?',segments':''));
-      const part=row?segmentOrder(row)[Number(index||0)]:null;
+      const part=row?segmentOrder(row).filter(s=>s.kind==='voice')[Number(index||0)]:null;
       if(!part)throw Error('语音不存在');
       return {audio:await signedUrl('voices',part.path),audio_seconds:part.audio_seconds};
     }
@@ -337,9 +350,10 @@ window.cloudApi = (() => {
         // 片段按 position 顺序导出，旧单段语音作为文末兼容片段一起带出。
         const parts=[];
         for(const part of segmentOrder(entry)){
+          if(part.kind==='photo'){parts.push({kind:'photo',position:part.position});continue}
           const response=await fetch(await signedUrl('voices',part.path));
           if(!response.ok)throw Error('语音备份失败，请重试');
-          parts.push({position:part.position,audio:await asDataUrl(await response.blob()),
+          parts.push({kind:'voice',position:part.position,audio:await asDataUrl(await response.blob()),
             audio_seconds:part.audio_seconds,audio_path:part.path,legacy:part.legacy,index:part.index});
         }
         entry.segments=parts;delete entry.audio;

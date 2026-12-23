@@ -1,9 +1,10 @@
 begin;
 -- 语音作为日记编辑内容片段：只在 entries 增加一列，旧 audio_path / 旧批注偏移都不改写。
 -- 执行顺序：schema.sql → voice.sql → voice-entry.sql → 本文件；与 photo-notes.sql、voice-cleanup.sql 无依赖。
--- segments 是按创作顺序排列的数组，每项 {position, path, seconds}：
---   position 为正文 UTF-16 偏移（与 photo_at、notes.start/end 同口径），path 为私有 voices 桶内路径，seconds 为时长。
--- 旧日记 segments 为默认 '[]'，旧单段语音仍在 audio_path，由网页读取时映射成文末的一个兼容片段。
+-- segments 是按创作顺序排列的内容片段数组，每项 {kind, position, path?, seconds?}：
+--   kind='voice' 时 path 为私有 voices 桶内路径、seconds 为时长；kind='photo' 只标记位置，照片仍在 photo 列。
+--   position 为正文 UTF-16 偏移（与 photo_at、notes.start/end 同口径）；数组顺序即创作顺序，同位置的照片/语音不会错位。
+-- 旧日记 segments 为默认 '[]'，照片与旧单段语音由网页读取时折算成兼容片段，旧行不改写。
 -- 回退（先确认没有需要保留的多段语音日记，并自行处理桶内对象）：
 --   begin;
 --   drop policy if exists cleanup_voices on storage.objects;
@@ -27,26 +28,31 @@ begin;
 
 alter table public.entries add column if not exists segments jsonb not null default '[]'::jsonb;
 
--- 结构校验：最多 20 段；position 不超过正文 UTF-16 单元数；时长 1–120 秒；path 必须是文本。
+-- 结构校验：最多 20 个片段；position 不超过正文 UTF-16 单元数；语音时长 1–120 秒且路径是本人目录下的文本。
 create or replace function public.valid_entry_segments(parts jsonb, source text)
 returns boolean language plpgsql immutable set search_path='' as $$
-declare item jsonb; units integer; at numeric; secs numeric;
+declare item jsonb; units integer; at numeric; secs numeric; kind text;
 begin
   if parts is null or jsonb_typeof(parts) <> 'array' or jsonb_array_length(parts) > 20 then return false; end if;
   select coalesce(sum(case when octet_length(c) > 3 then 2 else 1 end),0)
     into units from regexp_split_to_table(coalesce(source,''),'') as c;
   for item in select value from jsonb_array_elements(parts) loop
-    if jsonb_typeof(item) <> 'object'
-       or not (item ? 'position') or not (item ? 'path') or not (item ? 'seconds')
-       or jsonb_typeof(item->'position') <> 'number'
-       or jsonb_typeof(item->'path') <> 'string'
-       or jsonb_typeof(item->'seconds') <> 'number' then return false;
+    if jsonb_typeof(item) <> 'object' or not (item ? 'position')
+       or jsonb_typeof(item->'position') <> 'number' then return false;
     end if;
     at := (item->>'position')::numeric;
-    secs := (item->>'seconds')::numeric;
-    if at <> trunc(at) or at < 0 or at > units
-       or secs <> trunc(secs) or secs < 1 or secs > 120
-       or length(item->>'path') = 0 or length(item->>'path') > 300 then return false;
+    if at <> trunc(at) or at < 0 or at > units then return false; end if;
+    kind := coalesce(item->>'kind','voice');
+    if kind='voice' then
+      if not (item ? 'path') or not (item ? 'seconds')
+         or jsonb_typeof(item->'path') <> 'string'
+         or jsonb_typeof(item->'seconds') <> 'number' then return false;
+      end if;
+      secs := (item->>'seconds')::numeric;
+      if secs <> trunc(secs) or secs < 1 or secs > 120
+         or length(item->>'path') = 0 or length(item->>'path') > 300 then return false;
+      end if;
+    elsif kind<>'photo' or item ? 'path' or item ? 'seconds' then return false;
     end if;
   end loop;
   return true;
@@ -71,7 +77,8 @@ create policy write_entries on public.entries for insert to authenticated with c
   (audio_path is null or split_part(audio_path,'/',1)=auth.uid()::text) and
   not exists (
     select 1 from jsonb_array_elements(segments) as s
-    where split_part(s.value->>'path','/',1) <> auth.uid()::text
+    where coalesce(s.value->>'kind','voice')='voice'
+      and split_part(s.value->>'path','/',1) <> auth.uid()::text
   )
 );
 
@@ -103,7 +110,10 @@ begin
    into units from regexp_split_to_table(source,'') as c;
    if new."end">units or
       (new."end"=new.start and not(new.start=0 and
-        (voice_path is not null or jsonb_array_length(coalesce(parts,'[]'::jsonb))>0))) then
+        (voice_path is not null or exists (
+          select 1 from jsonb_array_elements(coalesce(parts,'[]'::jsonb)) as s
+          where coalesce(s.value->>'kind','voice')='voice'
+        )))) then
      raise exception '原文选区超出范围';
    end if;
  end if;

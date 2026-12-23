@@ -27,7 +27,9 @@ window.diaryDrafts=(()=>{
       catch{return legacy(key)}
     },
     async write(key,value){
-      if(!value.before?.trim()&&!value.after?.trim()&&!value.photo&&!value.voice){
+      const hasBlocks=Array.isArray(value.blocks)&&value.blocks.some(b=>
+        b?.type==='text'?!!b.value?.trim():b?.type==='photo'?!!b.src:b?.type==='voice'?!!b.audio:true);
+      if(!value.before?.trim()&&!value.after?.trim()&&!value.photo&&!value.voice&&!hasBlocks){
         await transact('readwrite',store=>store.delete(key)).catch(()=>{});
         localStorage.removeItem(flag(key));localStorage.removeItem(key+'-v2');return;
       }
