@@ -320,10 +320,18 @@ function messages(){
 }
 
 // 在当前浏览器直接构造 PDF，图文绘入高清页面后打包下载。
-let exportingPdf=false;
+let exportingPdf=false,pdfLibPromise;
 async function loadPdfLibrary(){
-  if(!window.PDFLib)throw Error('导出组件未就绪，请刷新页面后重试');
-  return window.PDFLib;
+  if(window.PDFLib)return window.PDFLib;
+  const src=document.body.dataset.pdfLib||'vendor/pdf-lib.min.js';
+  pdfLibPromise??=new Promise((resolve,reject)=>{
+    const script=document.createElement('script'),failed=()=>Error('导出组件未就绪，请刷新页面后重试');
+    script.src=src;script.async=true;
+    script.onload=()=>window.PDFLib?resolve(window.PDFLib):reject(failed());
+    script.onerror=()=>{pdfLibPromise=null;script.remove();reject(failed())};
+    document.head.append(script);
+  });
+  return pdfLibPromise;
 }
 function downloadFile(blob,filename){
   const url=URL.createObjectURL(blob),link=document.createElement('a');
