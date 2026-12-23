@@ -16,13 +16,14 @@ async function api(path,data,progress){
 }
 function show(id){window.voicePlayer?.pauseAll();if(id!=='thread')window.diaryVoice?.leave();if(id!=='compose'&&$('compose')&&!$('compose').hidden&&activeCompose)activeCompose.persist().catch(()=>{});applyAppearance();for(const id of ['reader','datePage'])if($(id))$(id).inert=false;for(const panel of app.children)panel.hidden=panel.id!==id;$(id).classList.remove('enter');void $(id).offsetWidth;$(id).classList.add('enter')}
 function page(id,html){window.voicePlayer?.pauseAll();let panel=$(id);if(!panel){panel=document.createElement('section');panel.id=id;app.append(panel)}panel.innerHTML=html+(me&&['home','datePage','reader','compose','settings'].includes(id)?bottomNav(id):'');show(id)}
-const button=(label,action,primary=false)=>'<button data-action="'+action+'" class="'+(primary?'primary':'')+'">'+label+'</button>';
+const icon=name=>window.diaryUI.icon(name);
+const button=(label,action,primary=false)=>'<button data-action="'+action+'" class="'+(primary?'primary':'')+'">'+(label.startsWith('‹ ')?icon('back')+label.slice(2):label)+'</button>';
 const header=(left,title,right='')=>'<header>'+left+'<b>'+title+'</b>'+right+'</header>';
 function bottomNav(id){
   const selected=id==='settings'?'settings':id==='compose'?'compose':'home';
   return '<nav class="bottom-nav" aria-label="主要导航">'+
-    [['home','▤','日记'],['compose','＋','写'],['settings','⚙','设置']].map(([action,icon,label])=>
-      '<button data-action="'+action+'" '+(selected===action?'aria-current="page"':'')+'><span aria-hidden="true">'+icon+'</span>'+label+'</button>').join('')+'</nav>';
+    [['home','book','日记'],['compose','write','写'],['settings','settings','设置']].map(([action,glyph,label])=>
+      '<button data-action="'+action+'" '+(selected===action?'aria-current="page"':'')+'>'+icon(glyph)+'<span>'+label+'</span></button>').join('')+'</nav>';
 }
 function appearance(){
   try{return JSON.parse(localStorage.getItem('appearance-'+me))||{}}catch{return {}}
@@ -42,7 +43,7 @@ function settings(){
     [['green','浅绿'],['sand','米色'],['blue','浅蓝'],['rose','浅粉'],['violet','淡紫'],['gray','雾灰']].map(([v,label])=>'<button data-theme="'+v+'" aria-pressed="'+((pref.theme||'green')===v)+'">'+label+'</button>').join('')+
     '</div><label for="textSize">字号</label><select id="textSize">'+[[14,'较小'],[15,'适中'],[16,'标准'],[17,'较大'],[18,'大号'],[20,'特大']].map(([v,label])=>'<option value="'+v+'" '+((pref.size||15)===v?'selected':'')+'>'+label+'</option>').join('')+
     '</select><label for="typeface">字体风格</label><select id="typeface">'+[['system','系统字体'],['serif','宋体风格'],['mono','等宽风格']].map(([v,label])=>'<option value="'+v+'" '+((pref.typeface||'system')===v?'selected':'')+'>'+label+'</option>').join('')+'</select><small>外观只影响当前账户在这台设备上的显示，字体效果随设备支持而异。</small></div>'+
-    '<div class="settings-group"><h3>导出</h3><button class="setting-action" data-action="exportPdf">导出 PDF <span>下载图文日记册 ›</span></button><button class="setting-action" data-action="export">恢复备份 <span>下载原始数据，供日后迁移或恢复 ›</span></button></div>'+
+    '<div class="settings-group"><h3>导出与保存</h3><button class="setting-action" data-action="exportPdf">导出 PDF <span>下载图文日记册 ›</span></button><button class="setting-action" data-action="export">下载完整备份 <span>包含文字、照片、语音与批注，供迁移或恢复 ›</span></button></div>'+
     '<p id="exportStatus" class="export-status" role="status"></p><div class="settings-group account-group"><h3>账户</h3><div class="current-account">当前登录 <b>'+nameOf(me)+'</b></div><button class="setting-action" data-action="logout">退出登录 <span>›</span></button></div></div>');
   function savePref(){
     try{localStorage.setItem('appearance-'+me,JSON.stringify(pref));applyAppearance()}catch{notify('外观设置保存失败')}
@@ -56,7 +57,7 @@ function settings(){
 
 function login(message=''){
   requestVersion++;me=null;record=null;notes=[];app.replaceChildren();
-  page('login','<form class="login"><h1>和你</h1><p>登录你们的私人日记</p>'+(message?'<p role="status">'+esc(message)+'</p>':'')+'<label>账户<select id="account"><option>练习</option><option>茜茜</option></select></label><label>密码<input id="password" type="password" required autocomplete="current-password"></label><button class="primary">登录</button></form>');
+  page('login','<form class="login"><div class="login-mark">'+icon('book')+'</div><h1>和你</h1><p>两个人的日记</p>'+(message?'<p role="status">'+esc(message)+'</p>':'')+'<label>账户<select id="account"><option>练习</option><option>茜茜</option></select></label><label>密码<input id="password" type="password" required autocomplete="current-password"></label><button class="primary">登录</button></form>');
   app.querySelector('form').onsubmit=async ev=>{ev.preventDefault();try{await api('/login',{id:$('account').value,password:$('password').value});app.replaceChildren();await home()}catch(err){notify(err.message)}};
 }
 let homeSnapshot='',archive=[];
@@ -159,7 +160,7 @@ async function compose(){
   let legacy='';try{legacy=sessionStorage.getItem(key)||''}catch{}
   let draft={before:legacy,after:'',photo:'',...loaded},imageData=draft.photo||'',timer,revision=0;
   page('compose',header(button('‹ 返回','home'),'写一页',button('发表','publish',true))+
-    '<div id="composeFeedback" class="save-feedback" role="status" hidden></div><div class="scroll paper"><small>'+day(new Date())+'　·　'+nameOf(me)+'</small><textarea id="body" maxlength="50000" aria-label="记录正文" placeholder="今天想记点什么？"></textarea><figure id="draftFig"><img id="preview" alt="待发表照片"><button id="removePhoto" aria-label="移除照片">移除</button></figure><textarea id="afterPhoto" maxlength="50000" aria-label="照片后的文字" placeholder="接着写…"></textarea><div id="entryVoiceComposer"></div></div><footer class="tools"><button id="pickPhoto">＋ 照片</button><input id="file" hidden type="file" accept="image/*"><small id="saved" role="status"></small></footer>');
+    '<div id="composeFeedback" class="save-feedback" role="status" hidden></div><div class="scroll paper"><small>'+day(new Date())+'　·　'+nameOf(me)+'</small><textarea id="body" maxlength="50000" aria-label="记录正文" placeholder="今天想记点什么？"></textarea><figure id="draftFig"><img id="preview" alt="待发表照片"><button id="removePhoto" aria-label="移除照片">'+icon('close')+'</button></figure><textarea id="afterPhoto" maxlength="50000" aria-label="照片后的文字" placeholder="接着写…"></textarea><div id="entryVoiceComposer"></div></div><footer class="tools"><button id="pickPhoto">'+icon('photo')+'<span>添加照片</span></button><input id="file" hidden type="file" accept="image/*"><small id="saved" role="status"></small></footer>');
   const before=$('body'),after=$('afterPhoto'),picker=$('file'),panel=$('compose'),saved=$('saved'),submit=panel.querySelector('[data-action=publish]');
   const resize=t=>{t.style.height='auto';t.style.height=Math.max(58,t.scrollHeight)+'px'};
   function adjustPublish(){submit.disabled=(!before.value.trim()&&!after.value.trim()&&!window.diaryVoice?.payload())||window.diaryVoice?.busy()}
@@ -174,7 +175,7 @@ async function compose(){
     adjustPublish();clearTimeout(timer);
     timer=setTimeout(()=>persist().catch(()=>{}),250);
   }
-  function draw(){before.value=draft.before;after.value=draft.after;$('draftFig').hidden=after.hidden=!imageData;if(imageData)$('preview').src=imageData;$('pickPhoto').textContent=imageData?'更换照片':'＋ 照片';resize(before);resize(after)}
+  function draw(){before.value=draft.before;after.value=draft.after;$('draftFig').hidden=after.hidden=!imageData;if(imageData)$('preview').src=imageData;$('pickPhoto').innerHTML=icon('photo')+'<span>'+(imageData?'更换照片':'添加照片')+'</span>';resize(before);resize(after)}
   draw();adjustPublish();if(draft.before||imageData)saved.textContent='已恢复本机草稿';
   activeCompose={key,panel,persist,async publish(progress){
     const first=before.value.trim(),last=after.value.trim(),body=[first,last].filter(Boolean).join('\n');
