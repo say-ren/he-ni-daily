@@ -19,7 +19,7 @@ const fakeFetch=async input=>{
   const target=typeof input==='string'?input:input.url;
   calls.push(target);
   if(target.includes('/rest/v1/members?'))return jsonResponse(200,[{slot:'A'}]);
-  if(target.includes('select=audio_path,audio_seconds&limit=0'))return jsonResponse(200,[]);
+  if(target.includes('select=audio_path,audio_seconds&limit=0')||target.includes('/rest/v1/drafts?select=id&limit=0'))return jsonResponse(200,[]);
   if(target.includes('/rest/v1/entries?')&&target.includes('select=id,stamp'))return jsonResponse(200,samples.map(({id})=>({id,stamp:'2026-12-23T08:00:00.000Z'})));
   if(target.includes('/rest/v1/entries?')&&target.includes('author=eq.B'))return jsonResponse(200,[]);
   if(target.includes('/rest/v1/entries?')&&target.includes('select=id,author,stamp,body,')&&target.includes('audio_seconds'))return jsonResponse(200,samples.map(({id,body})=>({id,body,author:'A',stamp:'2026-12-23T08:00:00.000Z',photo:null,photo_at:null})));

@@ -14,7 +14,7 @@ async function verifyCloud(){
   const fakeFetch=async(input,options={})=>{
     const target=typeof input==='string'?input:input.url;calls.push({url:target,method:options.method});
     if(target.includes('/rest/v1/members?'))return jsonResponse(200,[{slot:'A'}]);
-    if(target.includes('select=audio_path,audio_seconds&limit=0')||target.includes('select=target,photo_at&limit=0'))return jsonResponse(200,[]);
+    if(target.includes('select=audio_path,audio_seconds&limit=0')||target.includes('select=target,photo_at&limit=0')||target.includes('/rest/v1/drafts?select=id&limit=0'))return jsonResponse(200,[]);
     if(target.includes('/rest/v1/entries?')&&target.includes('select=id,stamp'))return jsonResponse(200,[{id:1,stamp}]);
     if(target.includes('/rest/v1/entries?')&&target.includes('author=eq.B'))return jsonResponse(200,[]);
     if(target.includes('/rest/v1/notes?')&&target.includes('entries(body,stamp,photo_at)'))return jsonResponse(200,[

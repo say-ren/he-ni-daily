@@ -246,3 +246,21 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .account-group .setting-action>span:last-child{font-size:22px}
 @media(max-width:360px){.settings-group{padding:16px}.settings-group .theme-options{gap:5px}.settings-group .theme-options button{font-size:12px;padding:6px}.appearance-fields{gap:8px}}
 
+
+/* 云端草稿页：沿用现有卡片间距、颜色与按钮状态，窄屏保持触控范围。 */
+.draft-link{font-size:calc(var(--size) - 1px);color:var(--accent);min-height:40px;padding:6px 8px}
+.draft-list{padding:20px;background:var(--paper);display:flex;flex-direction:column;gap:12px}
+.draft-card{padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.draft-meta{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.draft-meta b{font-size:14px;font-weight:600}
+.draft-meta small{font-size:12px;color:var(--muted)}
+.draft-source{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
+.draft-photo{display:block;width:100%;max-height:160px;object-fit:cover;margin-top:12px;border-radius:8px;border:1px solid var(--line)}
+.draft-excerpt{margin:10px 0 0;font-size:14px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.draft-audio:not(:empty){margin-top:12px}
+.draft-audio .voice-bubble{width:100%}
+.draft-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.draft-actions button{min-height:40px;padding:8px 12px;font-size:13px;background:var(--soft);border:1px solid var(--line)}
+.draft-actions .primary{background:var(--accent);color:#fff;border-color:transparent}
+#thread footer [data-action=saveReplyDraft]{font-size:12px;padding-inline:8px}
+@media(max-width:360px){.draft-list{padding-inline:16px}.draft-card{padding:12px}.draft-actions button{flex:1 1 auto;padding-inline:8px}}
