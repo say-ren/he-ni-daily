@@ -196,9 +196,11 @@ async function verifyBrowser(ctx){
   assert.ok(!home.activity.some(t=>/新写|新回复/.test(t)),'退化路径不得使用「新」字');
   assert.ok(!home.activity.some(t=>/ 0 条/.test(t)),'无内容不显示 0 项');
   assert.ok(!home.activity.some(t=>!t.trim()),'不得渲染空的信息槽');
-  assert.ok(home.summaries.every(s=>s.texts[0]&&s.texts.length<=2),'每行右侧信息从第一格开始、最多两格');
+  assert.ok(home.summaries.every(s=>s.texts.length===1&&s.texts[0]),'每行右侧信息为单行、无空槽');
   assert.equal(new Set(home.summaries.map(s=>s.left)).size,1,'各日期行信息块最左端应对齐: '+JSON.stringify(home.summaries.map(s=>s.left)));
-  assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习留言 \d+ 条$/.test(s.texts[0])),'没有写下时由带名字的留言补第一格: '+JSON.stringify(home.summaries));
+  assert.ok(home.activity.every(t=>(t.match(/练习/g)||[]).length<=1),'同一行人名只出现一次: '+JSON.stringify(home.activity));
+  assert.ok(home.activity.some(t=>/^练习写下 \d+ 篇 · 留言 \d+ 条$/.test(t)),'两项都有时合并为一行: '+JSON.stringify(home.activity));
+  assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习留言 \d+ 条$/.test(s.texts[0])),'没有写下时只显示带名字的留言: '+JSON.stringify(home.summaries));
   assert.ok(home.activity.every(t=>!/^留言/.test(t)),'留言文案必须带对方名字');
   assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习什么都没留下$/.test(s.texts[0])),'两项都没有时显示对方什么都没留下: '+JSON.stringify(home.summaries));
   assert.equal(home.overflow,0,'首页 390px 无横向溢出');
