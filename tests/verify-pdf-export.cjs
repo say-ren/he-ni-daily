@@ -11,7 +11,7 @@ for(const f of fs.readdirSync(path.join(root,'site'))){
     for(const sub of fs.readdirSync(src))fs.copyFileSync(path.join(src,sub),path.join(dst,sub));
   }else fs.copyFileSync(src,dst);
 }
-const port=4221,debugPort=9241,base='http://127.0.0.1:'+port;
+const port=4221,debugPort=require('./browser-helper.cjs').debugPort(),base='http://127.0.0.1:'+port;
 const edge='C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -80,7 +80,7 @@ class CDP{
     assert.ok(exported.size>10000,'PDF 内容不应为空');
     console.log('OK: 首屏不加载 PDF 库；点导出后按需加载一次并生成 '+exported.size+' 字节 PDF');
   }finally{
-    try{ws?.close()}catch{};try{browser?.kill()}catch{};
+    try{ws?.close()}catch{};try{require('./browser-helper.cjs').killTree(browser)}catch{};
     await Promise.all([browser?waitForExit(browser):Promise.resolve()]);
   }
 
@@ -113,7 +113,7 @@ class CDP{
     assert.equal(failed.scripts,0,'加载失败的脚本节点应移除以便重试');
     console.log('OK: PDF 库加载失败时提示不变且可重试');
   }finally{
-    try{ws2?.close()}catch{};try{browser2?.kill()}catch{};
+    try{ws2?.close()}catch{};try{require('./browser-helper.cjs').killTree(browser2)}catch{};
     await Promise.all([browser2?waitForExit(browser2):Promise.resolve()]);
   }
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{

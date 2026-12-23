@@ -13,7 +13,7 @@ for(const f of fs.readdirSync(path.join(root,'site'))){
     for(const sub of fs.readdirSync(src))fs.copyFileSync(path.join(src,sub),path.join(dst,sub));
   }else fs.copyFileSync(src,dst);
 }
-const port=4211,debugPort=9231,base='http://127.0.0.1:'+port;
+const port=4211,debugPort=require('./browser-helper.cjs').debugPort(),base='http://127.0.0.1:'+port;
 const edge='C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -86,7 +86,7 @@ const avg=arr=>Math.round(arr.reduce((x,y)=>x+y,0)/arr.length);
       });
       console.log('sample '+(i+1)+': '+JSON.stringify(samples.at(-1)));
     }finally{
-      try{ws?.close()}catch{};try{browser?.kill()}catch{};
+      try{ws?.close()}catch{};try{require('./browser-helper.cjs').killTree(browser)}catch{};
       await Promise.all([browser?waitForExit(browser):Promise.resolve()]);
     }
   }

@@ -10,7 +10,7 @@ for(const f of fs.readdirSync(path.join(root,'site'))){
   if(fs.statSync(src).isDirectory()){fs.mkdirSync(dst,{recursive:true});for(const sub of fs.readdirSync(src))fs.copyFileSync(path.join(src,sub),path.join(dst,sub));}
   else fs.copyFileSync(src,dst);
 }
-const port=4232,debugPort=9252,base='http://127.0.0.1:'+port;
+const port=4232,debugPort=require('./browser-helper.cjs').debugPort(),base='http://127.0.0.1:'+port;
 const edge='C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -82,7 +82,7 @@ class CDP{
     assert.equal(quote.msg,'这是旧日记上的原句回复','应打开对应批注对话');
     console.log('OK: 首页按月展开('+initial.months+'→'+expanded.months+') / 旧月份日期按需打开 / 最近回复跳转原句均正常');
   }finally{
-    try{ws?.close()}catch{};try{browser?.kill()}catch{};
+    try{ws?.close()}catch{};try{require('./browser-helper.cjs').killTree(browser)}catch{};
     await Promise.all([browser?waitForExit(browser):Promise.resolve()]);
   }
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{

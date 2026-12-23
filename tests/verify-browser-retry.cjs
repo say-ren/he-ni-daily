@@ -9,7 +9,7 @@ for(const f of fs.readdirSync(path.join(root,'site'))){
   const src=path.join(root,'site',f);
   if(fs.statSync(src).isFile())fs.copyFileSync(src,path.join(tmp,'site',f));
 }
-const port=4202,debugPort=9224,base='http://127.0.0.1:'+port;
+const port=4202,debugPort=require('./browser-helper.cjs').debugPort(),base='http://127.0.0.1:'+port;
 const edge='C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
 let browser,ws;
@@ -157,7 +157,7 @@ class CDP{
 
   console.log('OK: 返回阅读原位('+position.target+'px) / 批注失败重试保留草稿且不重复 / 照片+语音写作失败重试保留草稿并成功入库');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
-  try{ws?.close()}catch{};try{browser?.kill()}catch{};server.kill();
+  try{ws?.close()}catch{};try{require('./browser-helper.cjs').killTree(browser)}catch{};server.kill();
   await Promise.all([browser?waitForExit(browser):Promise.resolve(),waitForExit(server)]);
   for(let i=0;i<10;i++){try{fs.rmSync(tmp,{recursive:true,force:true});break}catch{await sleep(250)}}
   process.exit(process.exitCode||0);
