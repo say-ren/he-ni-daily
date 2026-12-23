@@ -4,7 +4,7 @@ window.cloudApi = (() => {
   if (!config) return null;
   const sessionKey = 'journal-auth-' + config.url;
   let session = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
-  let refreshing,slot,voiceReady=false,entryVoiceReady=false,photoNotesReady=false,segmentsReady=false,seenReady=false;
+  let refreshing,slot,voiceReady=false,entryVoiceReady=false,photoNotesReady=false,segmentsReady=false;
   const writes=new Map(),signedCache=new Map();
   function save(value) {
     if(session?.user?.id!==value?.user?.id){slot=null;signedCache.clear()}
@@ -238,17 +238,6 @@ window.cloudApi = (() => {
       save(null);return {};
     }
     await authorize();
-    if (path === '/timeline-seen' && data) {
-      // 只更新自己那一行的上次查看时间；列不存在（迁移未执行）时静默跳过，不影响阅读。
-      if(!seenReady)return {};
-      try{
-        await request('/rest/v1/members?user_id=eq.'+session.user.id,{
-          method:'PATCH',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({timeline_seen_at:new Date().toISOString()})
-        });
-      }catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
-      return {};
-    }
     if (path === '/entries' && !data) {
       const membership=await table('members','select=slot');
       if (!membership.length) throw new Error('此账户尚未授权');
@@ -270,24 +259,17 @@ window.cloudApi = (() => {
         try{await request('/rest/v1/entries?select=segments&limit=0');segmentsReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
       }
-      // 活动时间戳列未迁移时不报错：只按对方按日写作/回复数显示，文案去掉「新」字。
-      if(!seenReady){
-        try{await request('/rest/v1/members?select=timeline_seen_at&limit=0');seenReady=true}
-        catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
-      }
-      const [archive,latestRows,replies,seenRows]=await Promise.all([
+      const [archive,latestRows,replies]=await Promise.all([
         table('entries','select=id,stamp&order=stamp.desc,id.desc'),
         table('entries','select=id,author,stamp,body,audio_seconds'+(segmentsReady?',segments':'')+'&author=eq.'+other+'&order=stamp.desc,id.desc&limit=1'),
-        table('notes','select=*,entries(body,stamp,photo_at)&author=eq.'+other+'&order=id.desc&limit=60'),
-        seenReady?table('members','select=timeline_seen_at'):[]
+        table('notes','select=*,entries(body,stamp,photo_at)&author=eq.'+other+'&order=id.desc&limit=60')
       ]);
-      const seenAt=seenReady?(seenRows[0]?.timeline_seen_at||null):null;
-      const since=seenAt?'&stamp=gt.'+encodeURIComponent(seenAt):'';
-      const [newEntries,newNotes]=await Promise.all([
-        table('entries','select=stamp&author=eq.'+other+since),
-        table('notes','select=stamp&author=eq.'+other+since)
+      // 常驻按日对方数：只统计另一个账户，不维护任何查看时间戳或逐条已读状态。
+      const [otherEntries,otherNotes]=await Promise.all([
+        table('entries','select=stamp&author=eq.'+other),
+        table('notes','select=stamp&author=eq.'+other)
       ]);
-      const activity=activityOf(newEntries,newNotes);
+      const activity=activityOf(otherEntries,otherNotes);
       const seen=new Set();
       const recent=replies.filter(n=>{
         const key=[n.entry,n.target||'text',n.start,n.end].join(':');
@@ -299,7 +281,7 @@ window.cloudApi = (() => {
         voice_count:(latestRow.segments?.length||0)+(latestRow.audio_seconds?1:0),
         preview:previewOf(latestRow.body),preview_truncated:!shortText(latestRow.body)}:null;
       return {
-        who, recent, latest, voiceReady, entryVoiceReady, photoNotesReady, segmentsReady, seenReady, seenAt, activity,
+        who, recent, latest, voiceReady, entryVoiceReady, photoNotesReady, segmentsReady, activity,
         first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
         archive
       };

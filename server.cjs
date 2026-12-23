@@ -89,12 +89,12 @@ function clean(value,max) {
 const previewOf=body=>Array.from(body.replace(/[\r\n]/g,'')).length<=100?body:Array.from(body).slice(0,120).join('');
 const truncatedOf=body=>Array.from(body.replace(/[\r\n]/g,'')).length>100;
 const dayBounds=stamp=>{const d=new Date(stamp),start=new Date(d.getFullYear(),d.getMonth(),d.getDate());return [start.toISOString(),new Date(start.getTime()+86400000).toISOString()]};
-// 对方按日新增的日记数/回复数：只统计另一个账户，时间戳按账户存在已有的 settings 表里。
+// 对方按日写下的日记数/回复数：只统计另一个账户，不维护查看时间戳或逐条已读状态。
 const dateKey=stamp=>{const d=new Date(stamp);return Number.isNaN(d.getTime())?null:d.toLocaleDateString('sv-SE')};
-function activityOf(who,seenAt){
-  const other=who==='A'?'B':'A',cut=seenAt?Date.parse(seenAt):0,byDate=new Map();
+function activityOf(who){
+  const other=who==='A'?'B':'A',byDate=new Map();
   const bump=(rows,field)=>{for(const row of rows){
-    const at=Date.parse(row.stamp);if(!Number.isFinite(at)||at<=cut)continue;
+    if(!Number.isFinite(Date.parse(row.stamp)))continue;
     const key=dateKey(row.stamp);if(!key)continue;
     const value=byDate.get(key)||{date:key,entries:0,notes:0};value[field]++;byDate.set(key,value);
   }};
@@ -140,12 +140,6 @@ const server=http.createServer(async(req,res)=>{
     if(post && route==='/logout'){
       sessions.delete(token);res.setHeader('Set-Cookie','session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');return json(res,200,{});
     }
-    // 进入日期时间线后按账户更新上次查看时间，本地复用已有 settings 表，不需要新表。
-    if(post && route==='/timeline-seen'){
-      db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-        .run('timeline-seen-'+who,new Date().toISOString());
-      return json(res,200,{});
-    }
     if(!post && req.method==='GET' && route==='/entries'){
       const other=who==='A'?'B':'A';
       const recent=db.prepare(`
@@ -156,9 +150,8 @@ const server=http.createServer(async(req,res)=>{
           quote:item.target==='photo'?'照片':original.slice(item.start,item.end)||'这条语音'}));
       const latestRow=db.prepare('SELECT id,author,stamp,body,audio_seconds,(SELECT count(*) FROM json_each(segments)) AS segment_count FROM entries WHERE author=? ORDER BY stamp DESC,id DESC LIMIT 1').get(other);
       const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,preview:previewOf(latestRow.body),preview_truncated:truncatedOf(latestRow.body),audio_seconds:latestRow.audio_seconds,voice_count:(latestRow.segment_count||0)+(latestRow.audio_seconds?1:0)}:null;
-      const seenAt=db.prepare('SELECT value FROM settings WHERE key=?').get('timeline-seen-'+who)?.value||null;
       return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,segmentsReady:true,
-        seenReady:true,seenAt,activity:activityOf(who,seenAt),
+        activity:activityOf(who),
         first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
         archive:db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all()});
     }

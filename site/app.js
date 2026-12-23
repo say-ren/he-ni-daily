@@ -139,16 +139,16 @@ async function home(background=false){
   const visibleMonthsList=[...months].slice(0,visibleMonths);
   const visible=dateItems.filter(v=>visibleMonthsList.includes(monthOf(v.stamp)));
   let month='';
-  // 日期行只显示对方按日新增的日记数/回复数；无新增不显示 0 项，也不使用红点暗示永久未读。
+  // 日期行常驻显示对方按日写下的日记数/回复数；不随查看消失，也不使用红点暗示永久未读。
   const activity=new Map((feed.activity||[]).map(v=>[v.date,v]));
-  const fresh=feed.seenReady===true&&!!feed.seenAt,other=nameOf(me==='A'?'B':'A');
+  const other=nameOf(me==='A'?'B':'A');
   const days=visible.map(({label,items,stamp})=>{
     const ym=monthOf(stamp);
     const title=ym===month?'':'<h3 class="month">'+ym+'</h3>';month=ym;
     const weekday=stamp.toLocaleDateString('zh-CN',{weekday:'long'});
     const act=activity.get(dateKeyOf(stamp)),hints=[];
-    if(act?.entries)hints.push(other+(fresh?'新写 ':'写 ')+act.entries+' 条');
-    if(act?.notes)hints.push((fresh?'新回复 ':'回复 ')+act.notes+' 条');
+    if(act?.entries)hints.push(other+'写 '+act.entries+' 条');
+    if(act?.notes)hints.push('回复 '+act.notes+' 条');
     return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span class="date-main">'+weekday+(relationshipDay(stamp)>0?' · 第 '+relationshipDay(stamp)+' 天':'')+'</span><small>'+items.length+' 条</small><i aria-hidden="true">›</i>'+
       (hints.length?'<span class="date-activity">'+esc(hints.join(' · '))+'</span>':'')+'</button>'
   }).join('');
@@ -163,8 +163,6 @@ async function openDate(id){
   const selected=archive.find(v=>v.id===id);if(!selected)return;
   const data=await api('/date/'+id+boundsQuery(selected.stamp));
   if(version!==requestVersion)return;
-  // 进入日期时间线即按账户持久化上次查看时间；失败不影响阅读，也不阻塞渲染。
-  api('/timeline-seen',{}).catch(()=>{});
   const label=day(selected.stamp),items=data.entries;
   dayCache.set(id,items);
   const entries=items.map(v=>{
