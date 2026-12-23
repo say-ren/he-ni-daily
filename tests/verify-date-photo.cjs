@@ -2,6 +2,17 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process'),vm=require('node:vm'),assert=require('node:assert/strict');
 const {debugPort,killTree,waitForExit}=require('./browser-helper.cjs');
 const root=path.resolve(__dirname,'..');
+const micStub=`
+(() => {
+  navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop(){} }] });
+  window.MediaRecorder = class {
+    constructor(stream, opts){ this.mimeType = opts && opts.mimeType || 'audio/webm'; this.state = 'inactive'; }
+    static isTypeSupported(t){ return t === 'audio/webm;codecs=opus' || t === 'audio/webm'; }
+    start(){ this.state = 'recording'; }
+    stop(){ this.state='inactive'; this.ondataavailable && this.ondataavailable({data:new Blob([new Uint8Array(1024)],{type:this.mimeType})}); this.onstop && this.onstop(); }
+  };
+})();
+`;
 const jsonResponse=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
 
 // A. 云端：/date/:id 只给有照片的记录签名，且 select 包含 photo,photo_at。
@@ -69,6 +80,7 @@ async function verifyBrowser(){
     const cdp=new CDP(ws);
     await cdp.send('Page.enable');await cdp.send('Runtime.enable');
     await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:micStub});
     await cdp.send('Page.navigate',{url:base+'/'});
     await waitFor(()=>cdp.eval('return !!document.querySelector("#login form")'),'登录页出现');
     const accounts=JSON.parse(fs.readFileSync(path.join(tmp,'.private','accounts.json'),'utf8'));
@@ -121,15 +133,18 @@ async function verifyBrowser(){
       document.querySelector('#datePage [data-action="home"],#datePage nav [data-action=home]')?.click();
       for(let i=0;i<60&&!document.querySelector('#home');i++)await new Promise(r=>setTimeout(r,100));
       document.querySelector('#home nav [data-action=compose]').click();
-      for(let i=0;i<60&&!document.querySelector('#compose #body');i++)await new Promise(r=>setTimeout(r,100));
+      for(let i=0;i<60&&!document.querySelector('#composeBlocks .block-text');i++)await new Promise(r=>setTimeout(r,100));
       const bin=atob(${JSON.stringify(jpegB64)}),bytes=new Uint8Array(bin.length);
       for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
       const dt=new DataTransfer();dt.items.add(new File([bytes],'test.jpg',{type:'image/jpeg'}));
       const picker=document.querySelector('#file');picker.files=dt.files;picker.dispatchEvent(new Event('change'));
-      for(let i=0;i<60&&(!document.querySelector('#preview').src.startsWith('data:image/jpeg')||document.querySelector('#file').disabled);i++)await new Promise(r=>setTimeout(r,100));
-      document.querySelector('#afterPhoto').value='照片在前，语音在后';document.querySelector('#afterPhoto').dispatchEvent(new Event('input'));
-      window.diaryVoice.payload=()=>({audio:'data:audio/wav;base64,UklGRAAAAAAAAABQVXQIA',audio_seconds:1});
-      window.diaryVoice.busy=()=>false;
+      for(let i=0;i<60&&(!document.querySelector('#composeBlocks .block-photo img')?.src.startsWith('data:image/jpeg')||document.querySelector('#file').disabled);i++)await new Promise(r=>setTimeout(r,100));
+      const after=[...document.querySelectorAll('#composeBlocks .block-text')].at(-1);
+      after.value='照片在前，语音在后';after.dispatchEvent(new Event('input'));
+      document.querySelector('#addVoice').click();
+      for(let i=0;i<60&&document.querySelector('.voice-recorder')?.dataset.state!=='recording';i++)await new Promise(r=>setTimeout(r,50));
+      document.querySelector('.voice-recorder .voice-record').click();
+      for(let i=0;i<60&&!document.querySelector('#composeBlocks .block-voice');i++)await new Promise(r=>setTimeout(r,50));
       document.querySelector('#compose [data-action=publish]').click();
       for(let i=0;i<80&&document.querySelector('#home').hidden;i++)await new Promise(r=>setTimeout(r,100));
       const feed=await(await fetch('/entries')).json();
@@ -137,11 +152,14 @@ async function verifyBrowser(){
       const q='?from='+encodeURIComponent(s.toISOString())+'&to='+encodeURIComponent(new Date(s.getTime()+86400000).toISOString());
       const day=await(await fetch('/date/'+id+q)).json();
       const row=day.entries.find(e=>e.preview==='照片在前，语音在后');
-      return {photoAt:row.photo_at,hasPhoto:!!row.photo,audioSeconds:row.audio_seconds};
+      const published=await(await fetch('/entries/'+id)).json();
+      return {photoAt:row.photo_at,hasPhoto:!!row.photo,audioSeconds:row.audio_seconds,
+        diag:{body:published.entry.body,segments:published.entry.segments.map(s=>({kind:s.kind,position:s.position,seconds:s.audio_seconds})),
+          voiceSegments:day.entries.find(e=>e.id===id).voice_segments}};
     `);
     assert.equal(voicePhoto.photoAt,0,'photo_at 应为 0');
     assert.equal(voicePhoto.hasPhoto,true);
-    assert.equal(voicePhoto.audioSeconds,1);
+    assert.equal(voicePhoto.audioSeconds,1,'语音片段未写入: '+JSON.stringify(voicePhoto));
     const voiceRow=await cdp.eval(`
       document.querySelector('#home [data-action^="date:"]').click();
       for(let i=0;i<60&&document.querySelector('#datePage').hidden;i++)await new Promise(r=>setTimeout(r,100));

@@ -246,3 +246,14 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .account-group .setting-action>span:last-child{font-size:22px}
 @media(max-width:360px){.settings-group{padding:16px}.settings-group .theme-options{gap:5px}.settings-group .theme-options button{font-size:12px;padding:6px}.appearance-fields{gap:8px}}
 
+
+/* 编辑页内容块：文字、照片、语音按创作顺序排列，沿用纸面间距与语音气泡样式。 */
+.compose-blocks>.block-text{min-height:58px;padding:8px 0}
+.compose-blocks>.block-photo{margin:12px 0}
+.compose-blocks>.block-voice,.compose-blocks>.voice-recorder{margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
+.compose-blocks .voice-slot .voice-bubble{width:100%}
+.block-actions{display:flex;gap:8px;margin-top:10px}
+.block-actions button{min-height:40px;padding:8px 12px;font-size:13px;background:var(--surface);border:1px solid var(--line)}
+.segment-audio{margin:14px 0}
+.segment-audio .voice-bubble{width:100%}
+@media(max-width:360px){.compose-blocks>.block-voice,.compose-blocks>.voice-recorder{padding:10px}.block-actions button{flex:1 1 auto}}

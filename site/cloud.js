@@ -4,7 +4,7 @@ window.cloudApi = (() => {
   if (!config) return null;
   const sessionKey = 'journal-auth-' + config.url;
   let session = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
-  let refreshing,slot,voiceReady=false,entryVoiceReady=false,photoNotesReady=false;
+  let refreshing,slot,voiceReady=false,entryVoiceReady=false,photoNotesReady=false,segmentsReady=false;
   const writes=new Map(),signedCache=new Map();
   function save(value) {
     if(session?.user?.id!==value?.user?.id){slot=null;signedCache.clear()}
@@ -79,6 +79,36 @@ window.cloudApi = (() => {
     catch{return {...note,audio:null}} // 签名失败不影响已保存的批注，播放时再取链接
   }
   const duplicateUpload=error=>error?.status===409||String(error?.code)==='409'||error?.code==='Duplicate';
+  // 片段数组顺序即创作顺序（kind='photo' 只标记位置，kind='voice' 带私有桶路径）。
+  // 旧日记由 photo/audio_path 折算成兼容片段：照片按 photo_at，旧单段语音放文末。
+  function segmentOrder(row){
+    const body=row.body||'',clamp=p=>Math.max(0,Math.min(body.length,Number(p)||0)),list=[];
+    if(Array.isArray(row.segments))row.segments.forEach(s=>{
+      if(!s||!Number.isFinite(Number(s.position)))return;
+      const kind=s.kind||'voice';
+      if(kind==='photo')list.push({kind:'photo',position:clamp(s.position),legacy:false});
+      else if(kind==='voice'&&typeof s.path==='string')
+        list.push({kind:'voice',position:clamp(s.position),path:s.path,audio_seconds:s.seconds,legacy:false});
+    });
+    if(!list.length&&(row.photo||row.audio_path)){
+      if(row.photo)list.push({kind:'photo',position:clamp(row.photo_at??body.length),legacy:true});
+      if(row.audio_path)list.push({kind:'voice',position:body.length,path:row.audio_path,
+        audio_seconds:row.audio_seconds,legacy:true});
+      list.sort((a,b)=>a.position-b.position||(a.kind==='photo'?-1:1)-(b.kind==='photo'?-1:1));
+    }
+    let voiceIndex=0;
+    return list.map((s,order)=>({...s,order,index:s.kind==='voice'?voiceIndex++:-1}));
+  }
+  const voiceSegments=row=>segmentOrder(row).filter(s=>s.kind==='voice')
+    .map(({index,position,audio_seconds})=>({index,position,audio_seconds}));
+  async function safeSigned(path){try{return await signedUrl('voices',path)}catch{return null}}
+  async function entrySegments(row){
+    const parts=[];
+    for(const s of segmentOrder(row))parts.push({kind:s.kind,position:s.position,index:s.index,
+      audio:s.kind==='voice'?await safeSigned(s.path):null,
+      audio_seconds:s.audio_seconds??null,audio_path:s.path??null,legacy:s.legacy});
+    return parts;
+  }
   async function uploadPhoto(data,progress){
     if(!data.photo)return {path:null,owned:false};
     progress('正在上传照片…');
@@ -108,6 +138,32 @@ window.cloudApi = (() => {
       throw error;
     }
   }
+  // 一次发布里的多段语音：每段独立路径，409 表示同名对象已由重试请求上传，本请求不清理。
+  async function uploadSegments(data,progress){
+    if(data.segments===undefined)return {fields:{},owned:[]};
+    if(!segmentsReady)throw Error('云端尚未启用多段语音');
+    if(!Array.isArray(data.segments)||data.segments.length>20)throw Error('语音片段格式无效');
+    const owned=[],parts=[];
+    for(let i=0;i<data.segments.length;i++){
+      const s=data.segments[i],body=data.body||'';
+      if(!s||!Number.isSafeInteger(s.position)||s.position<0||s.position>body.length)throw Error('内容片段位置无效');
+      const kind=s.kind||'voice';
+      if(kind==='photo'){parts.push({kind:'photo',position:s.position});continue}
+      if(kind!=='voice')throw Error('内容片段类型无效');
+      if(!s.audio?.startsWith('data:audio/')||!Number.isInteger(s.audio_seconds)||s.audio_seconds<1||s.audio_seconds>120)throw Error('语音格式或时长无效');
+      const blob=await(await fetch(s.audio)).blob(),mime=blob.type.split(';')[0];
+      const ext={'audio/webm':'webm','audio/mp4':'mp4','audio/ogg':'ogg','audio/wav':'wav','audio/x-wav':'wav'}[mime];
+      if(!ext||blob.size>4000000)throw Error('语音格式不支持或文件过大');
+      const file=session.user.id+'/'+(data.clientId||crypto.randomUUID())+'-'+i+'.'+ext;
+      progress('正在上传第 '+(i+1)+' / '+data.segments.length+' 段语音…');
+      try{
+        await request('/storage/v1/object/voices/'+file,{method:'POST',headers:{'Content-Type':mime},body:blob});
+        owned.push({bucket:'voices',path:file});
+      }catch(error){if(!(data.clientId&&duplicateUpload(error)))throw error}
+      parts.push({kind:'voice',position:s.position,path:file,seconds:s.audio_seconds});
+    }
+    return {fields:{segments:parts},owned};
+  }
   async function removeUploaded(bucket,path){
     if(!path)return;
     try{await request('/storage/v1/object/'+bucket+'/'+path,{method:'DELETE'})}catch{ /* 清理失败不掩盖原始错误。 */ }
@@ -119,11 +175,13 @@ window.cloudApi = (() => {
     try{
       const col=bucket==='photos'?'photo':'audio_path';
       const filter=col+'=eq.'+encodeURIComponent(path)+'&select=id';
-      const [entries,notes]=await Promise.all([
+      const [entries,notes,segmentRows]=await Promise.all([
         table('entries',filter),
-        bucket==='voices'?table('notes','audio_path=eq.'+encodeURIComponent(path)+'&select=id'):[]
+        bucket==='voices'?table('notes','audio_path=eq.'+encodeURIComponent(path)+'&select=id'):[],
+        bucket==='voices'&&segmentsReady?table('entries','select=segments'):[]
       ]);
-      return entries.length>0||notes.length>0;
+      return entries.length>0||notes.length>0
+        ||segmentRows.some(r=>Array.isArray(r.segments)&&r.segments.some(s=>s?.path===path));
     }catch{return true}
   }
   async function cleanupUploads(items){
@@ -151,11 +209,7 @@ window.cloudApi = (() => {
       const membership=await table('members','select=slot');
       if (!membership.length) throw new Error('此账户尚未授权');
       const who=membership[0].slot,other=who==='A'?'B':'A';slot=who;
-      const [archive,latestRows,replies]=await Promise.all([
-        table('entries','select=id,stamp&order=stamp.desc,id.desc'),
-        table('entries','select=id,author,stamp,body,audio_seconds&author=eq.'+other+'&order=stamp.desc,id.desc&limit=1'),
-        table('notes','select=*,entries(body,stamp,photo_at)&author=eq.'+other+'&order=id.desc&limit=60')
-      ]);
+      // 字段探测必须早于任何带可选列的查询：迁移未执行时降级为单段语音，不让线上报错。
       if(!voiceReady){
         try{await request('/rest/v1/notes?select=audio_path,audio_seconds&limit=0');voiceReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
@@ -168,6 +222,15 @@ window.cloudApi = (() => {
         try{await request('/rest/v1/notes?select=target,photo_at&limit=0');photoNotesReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
       }
+      if(!segmentsReady){
+        try{await request('/rest/v1/entries?select=segments&limit=0');segmentsReady=true}
+        catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
+      }
+      const [archive,latestRows,replies]=await Promise.all([
+        table('entries','select=id,stamp&order=stamp.desc,id.desc'),
+        table('entries','select=id,author,stamp,body,audio_seconds'+(segmentsReady?',segments':'')+'&author=eq.'+other+'&order=stamp.desc,id.desc&limit=1'),
+        table('notes','select=*,entries(body,stamp,photo_at)&author=eq.'+other+'&order=id.desc&limit=60')
+      ]);
       const seen=new Set();
       const recent=replies.filter(n=>{
         const key=[n.entry,n.target||'text',n.start,n.end].join(':');
@@ -176,26 +239,31 @@ window.cloudApi = (() => {
       }).slice(0,3).map(n=>({...n,quote:n.target==='photo'?'照片':n.entries.body.slice(n.start,n.end)||'这条语音',written:n.entries.stamp}));
       const latestRow=latestRows[0];
       const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,audio_seconds:latestRow.audio_seconds,
+        voice_count:(latestRow.segments?.length||0)+(latestRow.audio_seconds?1:0),
         preview:previewOf(latestRow.body),preview_truncated:!shortText(latestRow.body)}:null;
       return {
-        who, recent, latest, voiceReady, entryVoiceReady, photoNotesReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
+        who, recent, latest, voiceReady, entryVoiceReady, photoNotesReady, segmentsReady, first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
         archive
       };
     }
     if(/^\/date\/\d+$/.test(routeOf(path))){
       const id=Number(routeOf(path).split('/')[2]),q=paramsOf(path);
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds((await table('entries','id=eq.'+id+'&select=stamp'))[0]?.stamp);
-      const rows=await table('entries','select=id,author,stamp,body,photo,photo_at,audio_seconds&stamp=gte.'+encodeURIComponent(from)+'&stamp=lt.'+encodeURIComponent(to)+'&order=stamp.asc,id.asc');
+      const rows=await table('entries','select=id,author,stamp,body,photo,photo_at,audio_seconds,audio_path'+(segmentsReady?',segments':'')+'&stamp=gte.'+encodeURIComponent(from)+'&stamp=lt.'+encodeURIComponent(to)+'&order=stamp.asc,id.asc');
       const notes=rows.length?await table('notes','select=entry&entry=in.('+rows.map(r=>r.id).join(',')+')'):[];
       const counts=new Map();for(const n of notes)counts.set(n.entry,(counts.get(n.entry)||0)+1);
-      return {from,to,entries:await Promise.all(rows.map(async({body,...item})=>({...item,
+      return {from,to,entries:await Promise.all(rows.map(async({body,audio_path,segments,...item})=>({...item,
+        audio_seconds:item.audio_seconds??segmentOrder({body,audio_path,segments}).filter(s=>s.kind==='voice')[0]?.audio_seconds??null,
+        voice_segments:voiceSegments({body,audio_path,segments}),
         photo:item.photo?await photoUrl(item.photo):null,reply_count:counts.get(item.id)||0,
         preview:previewOf(body),preview_truncated:!shortText(body)})))};
     }
-    if(/^\/entry-voice\/\d+$/.test(path)){
-      const [row]=await table('entries','id=eq.'+Number(path.split('/')[2])+'&select=audio_path,audio_seconds');
-      if(!row?.audio_path)throw Error('语音不存在');
-      return {audio:await signedUrl('voices',row.audio_path),audio_seconds:row.audio_seconds};
+    if(/^\/entry-voice\/\d+(?:\/\d+)?$/.test(routeOf(path))){
+      const [,,id,index]=routeOf(path).split('/');
+      const [row]=await table('entries','id=eq.'+Number(id)+'&select=body,audio_path,audio_seconds'+(segmentsReady?',segments':''));
+      const part=row?segmentOrder(row).filter(s=>s.kind==='voice')[Number(index||0)]:null;
+      if(!part)throw Error('语音不存在');
+      return {audio:await signedUrl('voices',part.path),audio_seconds:part.audio_seconds};
     }
     if(/^\/note-voice\/\d+$/.test(path)){
       const [row]=await table('notes','id=eq.'+Number(path.split('/')[2])+'&select=audio_path,audio_seconds');
@@ -211,7 +279,9 @@ window.cloudApi = (() => {
         table('entries','select=id,stamp&order=stamp.desc,id.desc')
       ]);
       if (!rows.length) throw new Error('内容不存在');
-      const entry = rows[0]; entry.photo = await photoUrl(entry.photo);entry.audio=entry.audio_path?await signedUrl('voices',entry.audio_path):null;
+      const entry = rows[0]; entry.photo = await photoUrl(entry.photo);
+      entry.segments=await entrySegments(entry);
+      entry.audio=entry.audio_path?await safeSigned(entry.audio_path):null;
       const q=paramsOf(path);
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds(entry.stamp);
       const pos=all.findIndex(v=>v.id===id);
@@ -219,7 +289,7 @@ window.cloudApi = (() => {
         paging:{day:all.filter(v=>Date.parse(v.stamp)>=Date.parse(from)&&Date.parse(v.stamp)<Date.parse(to)),newer:all[pos-1]||null,older:all[pos+1]||null} };
     }
     if(['/entries','/notes','/additions'].includes(path)&&data){
-      if(!data.body?.trim()&&!(['/notes','/entries'].includes(path)&&data.audio))throw Error('先写点内容再发送');
+      if(!data.body?.trim()&&!(['/notes','/entries'].includes(path)&&data.audio)&&!(path==='/entries'&&data.segments?.length))throw Error('先写点内容再发送');
       const tableName=path.slice(1);
       if(data.clientId){
         if(!/^[a-zA-Z0-9-]{16,64}$/.test(data.clientId)||!Number.isFinite(Date.parse(data.stamp)))throw Error('保存标识无效，请刷新后重试');
@@ -233,15 +303,17 @@ window.cloudApi = (() => {
       }
       if(tableName==='entries'){
         const owned=[];
-        let photo=null,voice={fields:{},owned:[]};
+        let photo=null,voice={fields:{},owned:[]},segments={fields:{},owned:[]};
         try{
           const image=await uploadPhoto(data,progress);
           photo=image.path;
           if(image.owned)owned.push({bucket:'photos',path:photo});
           voice=await uploadVoice(data,progress);
           for(const path of voice.owned)owned.push({bucket:'voices',path});
+          segments=await uploadSegments(data,progress);
+          for(const item of segments.owned)owned.push(item);
           progress('正在保存日记…');
-          const [row]=await insert('entries',{body:data.body,photo,photo_at:data.photoAt,...voice.fields,...(data.stamp?{stamp:data.stamp}:{})});
+          const [row]=await insert('entries',{body:data.body,photo,photo_at:data.photoAt,...voice.fields,...segments.fields,...(data.stamp?{stamp:data.stamp}:{})});
           return {id:row.id};
         }catch(error){
           if(serverRejected(error))await cleanupUploads(owned);
@@ -268,23 +340,29 @@ window.cloudApi = (() => {
     }
     if (path === '/export') {
       const [entries,notes,additions] = await Promise.all([table('entries'),table('notes'),table('additions')]);
+      const asDataUrl=async blob=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});
       for (const entry of entries) {
         if (entry.photo) {
           const response = await fetch(await photoUrl(entry.photo));
           if (!response.ok) throw new Error('照片导出失败');
-          const blob = await response.blob();
-          entry.photo = await new Promise((resolve,reject) => {
-            const reader = new FileReader();reader.onload = () => resolve(reader.result);reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          });
+          entry.photo = await asDataUrl(await response.blob());
         }
+        // 片段按 position 顺序导出，旧单段语音作为文末兼容片段一起带出。
+        const parts=[];
+        for(const part of segmentOrder(entry)){
+          if(part.kind==='photo'){parts.push({kind:'photo',position:part.position});continue}
+          const response=await fetch(await signedUrl('voices',part.path));
+          if(!response.ok)throw Error('语音备份失败，请重试');
+          parts.push({kind:'voice',position:part.position,audio:await asDataUrl(await response.blob()),
+            audio_seconds:part.audio_seconds,audio_path:part.path,legacy:part.legacy,index:part.index});
+        }
+        entry.segments=parts;delete entry.audio;
       }
-      for(const note of [...entries,...notes]){
+      for(const note of notes){
         if(!note.audio_path)continue;
         const response=await fetch(await signedUrl('voices',note.audio_path));
         if(!response.ok)throw Error('语音备份失败，请重试');
-        const blob=await response.blob();
-        note.audio=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});
+        note.audio=await asDataUrl(await response.blob());
       }
       return { version: 1, exported: new Date().toISOString(), entries, notes, additions };
     }

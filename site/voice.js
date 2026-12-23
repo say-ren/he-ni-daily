@@ -84,7 +84,8 @@ window.diaryVoice=(()=>{
             await window.diaryDrafts.write(storageKey(state.key),{voice:state.voice});
             state.onChange();
           }catch(error){state.error=error.message}
-          finally{state.processing=false;if(visible(state)){render(state);state.onBusy()}resolve()}
+          // 片段提交后容器会被编辑页替换；忙状态通知不能依赖容器仍在页面上。
+          finally{state.processing=false;if(visible(state))render(state);state.onBusy();resolve()}
         };
         recorder.onerror=()=>{state.error='录音中断，请试听后决定是否发送';stop(state)};
       });

@@ -26,6 +26,8 @@ db.exec('CREATE TABLE IF NOT EXISTS additions(id INTEGER PRIMARY KEY,entry INTEG
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
 for(const [column,type] of [['target',"TEXT NOT NULL DEFAULT 'text'"],['photo_at','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name===column))db.exec('ALTER TABLE entries ADD COLUMN '+column+' '+type);
+// 多段语音片段：按创作顺序排列，position 仍是正文的 UTF-16 偏移（与照片、批注同口径）。
+if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name==='segments'))db.exec("ALTER TABLE entries ADD COLUMN segments TEXT NOT NULL DEFAULT '[]'");
 const sessions = new Map();
 function json(res, status, value) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'});
@@ -51,6 +53,34 @@ function audioFields(data){
   const audio=data.audio||null,seconds=data.audio_seconds||null;
   if(audio&&(typeof audio!=='string'||!/^data:audio\/(webm|mp4|ogg|wav|x-wav)(;codecs=[^;,]+)?;base64,[A-Za-z0-9+/]+=*$/.test(audio)||Buffer.from(audio.split(',')[1],'base64').length>4000000||!Number.isInteger(seconds)||seconds<1||seconds>120))fail(400,'语音格式或长度无效');
   return {audio,seconds:audio?seconds:null};
+}
+// 片段数组顺序即创作顺序。旧日记的照片与单段语音折算成兼容片段，旧行本身不改写。
+function segmentsOf(row){
+  const body=row.body||'';let list=[];
+  try{list=JSON.parse(row.segments||'[]')}catch{}
+  if(!Array.isArray(list))list=[];
+  const clamp=p=>Math.max(0,Math.min(body.length,p));
+  list=list.filter(s=>s&&Number.isSafeInteger(s.position)&&(s.kind==='photo'||s.kind==='voice'))
+    .map(s=>s.kind==='photo'?{kind:'photo',position:clamp(s.position)}
+      :{kind:'voice',position:clamp(s.position),audio:s.audio,audio_seconds:s.audio_seconds});
+  if(!list.length&&(row.photo||row.audio)){
+    if(row.photo)list.push({kind:'photo',position:clamp(row.photo_at??body.length)});
+    if(row.audio)list.push({kind:'voice',position:body.length,audio:row.audio,audio_seconds:row.audio_seconds,legacy:true});
+    list.sort((a,b)=>a.position-b.position||(a.kind==='photo'?-1:1)-(b.kind==='photo'?-1:1));
+  }
+  return list.map((s,i)=>({...s,index:s.kind==='voice'?list.slice(0,i).filter(v=>v.kind==='voice').length:-1}));
+}
+function segmentFields(data,body){
+  if(data.segments===undefined)return null;
+  if(!Array.isArray(data.segments)||data.segments.length>20)fail(400,'内容片段格式无效');
+  return data.segments.map(s=>{
+    if(!s||!Number.isSafeInteger(s.position)||s.position<0||s.position>body.length)fail(400,'内容片段位置无效');
+    if(s.kind==='photo')return {kind:'photo',position:s.position};
+    if(s.kind!=='voice')fail(400,'内容片段类型无效');
+    const {audio,seconds}=audioFields({audio:s.audio,audio_seconds:s.audio_seconds});
+    if(!audio)fail(400,'语音片段内容无效');
+    return {kind:'voice',position:s.position,audio,audio_seconds:seconds};
+  });
 }
 function clean(value,max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(400,'内容为空或过长');
@@ -87,7 +117,8 @@ const server=http.createServer(async(req,res)=>{
     if(!who) fail(401,'请登录');
     if(req.method==='GET' && route==='/export'){
       res.setHeader('Content-Disposition','attachment; filename="journal-backup.json"');
-      return json(res,200,{version:1,exported:new Date().toISOString(),entries:db.prepare('SELECT * FROM entries ORDER BY id').all(),notes:db.prepare('SELECT * FROM notes ORDER BY id').all(),additions:db.prepare('SELECT * FROM additions ORDER BY id').all()});
+      const exported=db.prepare('SELECT * FROM entries ORDER BY id').all().map(row=>{const {audio,segments,...item}=row;return {...item,segments:segmentsOf(row)}});
+      return json(res,200,{version:1,exported:new Date().toISOString(),entries:exported,notes:db.prepare('SELECT * FROM notes ORDER BY id').all(),additions:db.prepare('SELECT * FROM additions ORDER BY id').all()});
     }
     if(post && route==='/logout'){
       sessions.delete(token);res.setHeader('Set-Cookie','session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');return json(res,200,{});
@@ -100,9 +131,9 @@ const server=http.createServer(async(req,res)=>{
         WHERE n.author=? AND n.id IN (SELECT max(id) FROM notes WHERE author=? GROUP BY entry,start,end,target)
         ORDER BY n.id DESC LIMIT 3`).all(other,other).map(({original,...item})=>({...item,
           quote:item.target==='photo'?'照片':original.slice(item.start,item.end)||'这条语音'}));
-      const latestRow=db.prepare('SELECT id,author,stamp,body,audio_seconds FROM entries WHERE author=? ORDER BY stamp DESC,id DESC LIMIT 1').get(other);
-      const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,preview:previewOf(latestRow.body),preview_truncated:truncatedOf(latestRow.body),audio_seconds:latestRow.audio_seconds}:null;
-      return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
+      const latestRow=db.prepare('SELECT id,author,stamp,body,audio_seconds,(SELECT count(*) FROM json_each(segments)) AS segment_count FROM entries WHERE author=? ORDER BY stamp DESC,id DESC LIMIT 1').get(other);
+      const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,preview:previewOf(latestRow.body),preview_truncated:truncatedOf(latestRow.body),audio_seconds:latestRow.audio_seconds,voice_count:(latestRow.segment_count||0)+(latestRow.audio_seconds?1:0)}:null;
+      return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,segmentsReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
         archive:db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all()});
     }
     if(req.method==='GET' && /^\/date\/\d+$/.test(route)){
@@ -110,16 +141,23 @@ const server=http.createServer(async(req,res)=>{
       if(!selected)fail(404,'记录不存在');
       const q=new URL(req.url,'http://localhost').searchParams;
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds(selected.stamp);
-      const rows=db.prepare(`SELECT id,author,stamp,photo,photo_at,audio_seconds,
+      const rows=db.prepare(`SELECT id,author,stamp,body,audio,photo,photo_at,audio_seconds,segments,
         CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN body ELSE substr(body,1,120) END AS preview,
         CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN 0 ELSE 1 END AS preview_truncated,
         (SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count
         FROM entries WHERE julianday(stamp)>=julianday(?) AND julianday(stamp)<julianday(?) ORDER BY stamp ASC,id ASC`).all(from,to);
-      return json(res,200,{stamp:selected.stamp,from,to,entries:rows.map(({preview_truncated,...item})=>({...item,preview_truncated:Boolean(preview_truncated)}))});
+      return json(res,200,{stamp:selected.stamp,from,to,entries:rows.map(({preview_truncated,segments,body,audio,audio_seconds,...item})=>{
+        const voice=segmentsOf({body,segments,audio,audio_seconds,photo:item.photo,photo_at:item.photo_at})
+          .filter(s=>s.kind==='voice').map(s=>({index:s.index,position:s.position,audio_seconds:s.audio_seconds}));
+        return {...item,audio_seconds:audio_seconds??voice[0]?.audio_seconds??null,
+          preview_truncated:Boolean(preview_truncated),voice_segments:voice};
+      })});
     }
-    if(req.method==='GET' && /^\/entry-voice\/\d+$/.test(route)){
-      const row=db.prepare('SELECT audio,audio_seconds FROM entries WHERE id=?').get(Number(route.split('/')[2]));
-      if(!row?.audio)fail(404,'语音不存在');return json(res,200,row);
+    if(req.method==='GET' && /^\/entry-voice\/\d+(?:\/\d+)?$/.test(route)){
+      const [,,id,index]=route.split('/');
+      const row=db.prepare('SELECT body,audio,audio_seconds,segments,photo,photo_at FROM entries WHERE id=?').get(Number(id));
+      const part=row?segmentsOf(row).filter(s=>s.kind==='voice')[Number(index||0)]:null;
+      if(!part)fail(404,'语音不存在');return json(res,200,{audio:part.audio,audio_seconds:part.audio_seconds});
     }
     if(req.method==='GET' && /^\/note-voice\/\d+$/.test(route)){
       const row=db.prepare('SELECT audio,audio_seconds FROM notes WHERE id=?').get(Number(route.split('/')[2]));
@@ -131,20 +169,22 @@ const server=http.createServer(async(req,res)=>{
       const q=new URL(req.url,'http://localhost').searchParams;
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds(entry.stamp);
       const all=db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all(),pos=all.findIndex(v=>v.id===id);
-      return json(res,200,{entry,additions:db.prepare('SELECT * FROM additions WHERE entry=? ORDER BY id').all(id),notes:db.prepare('SELECT * FROM notes WHERE entry=? ORDER BY id').all(id),
+      const {segments,...detail}=entry;
+      return json(res,200,{entry:{...detail,segments:segmentsOf(entry)},additions:db.prepare('SELECT * FROM additions WHERE entry=? ORDER BY id').all(id),notes:db.prepare('SELECT * FROM notes WHERE entry=? ORDER BY id').all(id),
         paging:{day:all.filter(v=>Date.parse(v.stamp)>=Date.parse(from)&&Date.parse(v.stamp)<Date.parse(to)),newer:all[pos-1]||null,older:all[pos+1]||null}});
     }
     if(post && route==='/entries'){
       const data=await payload(req),photo=data.photo||null,{audio,seconds}=audioFields(data);
-      if(typeof data.body!=='string'||data.body.length>50000||!data.body.trim()&&!audio)fail(400,'先写内容或录一段语音');
-      const body=data.body.trim();
+      if(typeof data.body!=='string'||data.body.length>50000)fail(400,'内容为空或过长');
+      const body=data.body.trim(),segments=segmentFields(data,body);
+      if(!body&&!audio&&!segments?.length)fail(400,'先写内容或录一段语音');
       if(photo && (typeof photo!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(photo)))fail(400,'照片格式无效');
       const stamp=requestStamp(data);
       db.exec('BEGIN IMMEDIATE');
       try{
         const existing=data.clientId?db.prepare('SELECT id FROM entries WHERE author=? AND stamp=? AND body=?').get(who,stamp,body):null;
         if(existing){db.exec('COMMIT');return json(res,200,{id:existing.id})}
-        const result=db.prepare('INSERT INTO entries(author,stamp,body,photo,photo_at,audio,audio_seconds) VALUES(?,?,?,?,?,?,?)').run(who,stamp,body,photo,Number.isSafeInteger(data.photoAt)?Math.max(0,Math.min(body.length,data.photoAt)):body.length,audio,seconds);
+        const result=db.prepare('INSERT INTO entries(author,stamp,body,photo,photo_at,audio,audio_seconds,segments) VALUES(?,?,?,?,?,?,?,?)').run(who,stamp,body,photo,Number.isSafeInteger(data.photoAt)?Math.max(0,Math.min(body.length,data.photoAt)):body.length,audio,seconds,JSON.stringify(segments||[]));
         db.prepare("INSERT OR IGNORE INTO settings VALUES('first',?)").run(JSON.stringify({stamp,author:who}));
         db.exec('COMMIT');return json(res,201,{id:Number(result.lastInsertRowid)});
       }catch(err){db.exec('ROLLBACK');throw err;}
@@ -159,13 +199,14 @@ const server=http.createServer(async(req,res)=>{
       if(data.target!==undefined&&data.target!=='photo'&&data.target!=='text')fail(400,'回应目标无效');
       const target=data.target==='photo'?'photo':'text';
       if(![entry,start,end].every(Number.isSafeInteger))fail(400,'原文位置无效');
-      const row=db.prepare('SELECT body,audio,photo,photo_at FROM entries WHERE id=?').get(entry);
+      const row=db.prepare('SELECT body,audio,audio_seconds,segments,photo,photo_at FROM entries WHERE id=?').get(entry);
       if(!row)fail(400,'记录不存在');
+      const hasVoice=!!row.audio||segmentsOf(row).length>0;
       let photoAt=null;
       if(target==='photo'){
         if(!row.photo||start!==0||end!==0||!Number.isSafeInteger(data.photo_at)||data.photo_at!==(row.photo_at??0))fail(400,'照片回应目标无效');
         photoAt=data.photo_at;
-      }else if(start<0||end<start||end===start&&!(start===0&&row.audio)||end>row.body.length)fail(400,'原文位置无效');
+      }else if(start<0||end<start||end===start&&!(start===0&&hasVoice)||end>row.body.length)fail(400,'原文位置无效');
       const {audio,seconds}=audioFields(data);
       if(typeof body!=='string'||body.length>4000||!body.trim()&&!audio)fail(400,'先写内容或录一段语音');
       const text=body.trim(),stamp=requestStamp(data);
