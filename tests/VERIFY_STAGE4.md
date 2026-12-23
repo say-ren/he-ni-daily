@@ -119,9 +119,7 @@ select count(*) from public.entries
 3. 用隔离数据试发一段含两条语音的日记，核对日期页/全文/顺序、双账号播放、失败重试后不重复；**这会产生真实日记与桶内对象**，写入和清理需用户知晓并自行决定，不做自动删除。
 4. 若要回退，先按 7.2 第 3 点检查数据，再复制文件头回退注释（去注释符）并按 7.2 第 3 点补齐函数体。
 
-**当前状态（当时的记录）**：代码已提交、已推送、已上线（main `7af92a1`，Actions run `51324881472`）；数据库迁移未执行，云端多段语音功能未启用，线上仍是单段语音降级模式。上述审查结果待用户确认后再决定是否修补脚本口径或执行迁移。
-
-> **状态更新（见 §10.2）**：`cloud/entry-segments.sql` 已由用户于 2026-12-23 在 Supabase SQL Editor 执行成功，多段语音校验函数已确认支持片段；本段「迁移未执行、单段降级」是当时的历史状态，现已被取代。
+**当前状态**：代码已提交、已推送、已上线（main `7af92a1`，Actions run `51324881472`）；数据库迁移未执行，云端多段语音功能未启用，线上仍是单段语音降级模式。上述审查结果待用户确认后再决定是否修补脚本口径或执行迁移。
 
 ## 8. 迁移补正与权限测试（2026-12-23 20:38–21:00 GMT+8）
 
@@ -165,120 +163,6 @@ and not exists (select 1 from public.notes n where n.audio_path=name)
 
 ### 8.3 交付状态与下一步
 
-- 分支内为分阶段提交，**未合并 main、未推送线上部署、未执行线上 SQL**；当时线上仍是 `7af92a1` 对应代码 + 单段语音降级，`segmentsReady=false`。
-- 当时的下一步：待用户验收「迁移差异 + 权限测试结果」后，由用户在 Supabase SQL Editor 执行**补正后的** `cloud/entry-segments.sql`（按 §7.3 先做只读检查，按 §7.4 复核），刷新首页后才会出现多段语音入口。
-
-> **状态更新（见 §10.2）**：该补正已由外部合并到 main（`ff8f7ef`），`cloud/entry-segments.sql` 也已由用户执行成功；本节两条「尚未执行」均为当时的历史状态。
+- 分支内为分阶段提交，**未合并 main、未推送线上部署、未执行线上 SQL**；线上仍是 `7af92a1` 对应代码 + 单段语音降级，`segmentsReady=false`。
+- 待用户验收「迁移差异 + 权限测试结果」后，再由用户在 Supabase SQL Editor 执行**补正后的** `cloud/entry-segments.sql`（按 §7.3 先做只读检查，按 §7.4 复核），刷新首页后才会出现多段语音入口。
 - 真实 Supabase 的 RLS 行为、真实麦克风与实体手机仍未实测；PDF 只放语音时长占位，完整备份 JSON 含每段音频。
-
-## 9. 时间线与内容展示统一（2026-12-23 21:20–22:00 GMT+8）
-
-按 `PRODUCT_TIMELINE_SPEC.md` 在独立分支 `opt/timeline-unify-20261223`（基于 main `ff8f7ef`）实现。**未部署、未执行生产数据库 SQL/RLS、未合并 main；`site/index.html` 的外部改动与 8 个异常未跟踪文件全程未清理、未覆盖、未提交。**
-
-### 9.1 移除与保留、内容顺序实现
-
-- 移除首页 `latest`（最近日记）与 `recentRows`/`reply-area`（最近回复）卡片，及 `moreReplies` / `recent` 分支；`home()` 只保留日期归档、当前轮写提示与 `.date-activity` 活动文案。
-- 不另建重复顺序来源：继续复用 `entries.segments`。`site/cloud.js` 的 `orderedSegments()` / `previewBlocks()` 与 `server.cjs` 的 `segmentsOf()` 把片段折算为 `row.blocks`；`site/app.js` 的 `contentBlocks(row)` 优先读 `row.blocks`，否则按 `segments` 的 `position` 切连续文字，换行与段落不拆块。云端与本地两端 `/date/:id` 均返回 `segments` / `blocks` / `threads`。
-- 编辑页 `blocks` → `composePayload()` → `segments` 的顺序即日期页 `.timeline-blocks`、原文页、对话引用、PDF/JSON 导出的顺序；`updateMarks()` 倒序插入媒体块以保留同 `position` 片段顺序。旧 `audio_path` / 本地 `audio` 仍折算成兼容文末片段，历史内容与批注位置不改写。
-
-### 9.2 活动提示：常驻按日对方数（复审修正后）
-
-- 初版用 `public.members.timeline_seen_at` 账户级时间戳，进入任意一天即更新，会清掉其它没看过日期的提示。按 `PRODUCT_TIMELINE_SPEC.md` §6 允许的退化路径，改为**不随查看消失**的对方按日日记数与回复数，文案去掉「新」字，例如 `23 日 · 茜茜写 1 条 · 回复 2 条`。
-- **不新增任何数据库列、表、桶、策略或授权**：沿用已有 `read_entries` / `read_notes` 与 `own_membership`，`activityOf()` 把对方 `entries` / `notes` 按设备本地日历日聚合。云端 `select=stamp&author=eq.<对方>` 只取 stamp，本地端按作者与日期做同样聚合。
-- 时间戳链路整体删除：`seenReady` 探测、`seenAt` 返回、`stamp=gt.` 过滤、`/timeline-seen` POST/PATCH、`server.cjs` 的 `settings` 时间戳键；`cloud/timeline-seen.sql` 脚本一并移除，**线上无需执行任何新 SQL**。
-- 两端 `/entries` 只返回 `activity`、`archive` 与各就绪探测位；首页请求合并为一次 `Promise.all`（云端归档 + 两类统计），旧 `recent` / `latest` 查询与 CSS 旧卡片样式已删除（见 §10.1）。
-
-### 9.3 页面密度、折叠与对话
-
-- 日期页 `.timeline-entry` 按发布时间从早到晚，内部按创作顺序展示文字/照片/语音块；文字块 `.block-copy` 用 `Array.from(text.replace(/[\r\n]/g,'')).length` 判 100 字，短内容显示全文，长内容 `.excerpt` 最多两行 + `.expand-copy` 展开/收起。**100 字规则只控制预览，不再决定能否回应。**
-- `threadBlocks()` / `threadAction()` 把文字批注、照片回应、纯语音 `0/0` 回应、整篇回应映射到对应内容块或尾部对话入口；`.block-bubble` 放在对应块旁，无对话不显示空气泡；`.entry-all` 提供整篇对话列表。`thread()` 用 `sheetUnderlay` 在收起时回到日期页或原文并保持滚动位置，对话面板只显示单一目标引用/缩略图/语音条/简短上下文（`voiceQuote` / `wholeQuote` / `quoteVoice`）。
-- `refreshReplyCounts()` 同步更新 `.entry-all` 文案与 `aria-label`；触碰文字/媒体预览进原文（`quickRead`），点气泡进对应对话（`dayBubble`），热区分离。
-- 语音条：`site/player.js` 写 `--voice-seconds`，CSS `--voice-width:min(78%,calc(120px + max(0px,(var(--voice-seconds,1) - 1) * 4px)))`，播放按钮与准确时长在总宽度内，`.entry-audio{min-width:0}`、`.msg .voice-slot{width:100%}` 防止 390px 挤压溢出。`.excerpt` 由 3 行改 2 行。
-
-### 9.4 验收清单逐项结果
-
-新增 `tests/verify-timeline-spec.cjs`，并适配 8 个旧脚本；全套 `tests/verify-*.cjs` **17/17 通过**。
-
-| 规范 §9 验收项 | 结果 | 证据 |
-| --- | --- | --- |
-| 内容顺序：草稿/日期/全文/照片回应引用/对话/导出一致 | 通过（本地 + REST/Storage 模拟） | `文字 A → 语音 1 → 文字 B → 照片 → 语音 2` 在日期页、全文、JSON 导出、对话目标映射中顺序一致；`verify-entry-segments-api.cjs` 期望 `['text','voice','photo','text','voice']` |
-| 发表失败重试不丢媒体、不重复日记 | 通过 | `verify-timeline-spec.cjs` 失败重试段 + `verify-upload-retry.cjs` / `verify-save-retry.cjs` / `verify-browser-retry.cjs` |
-| A 写一条、回一条；B 首页按日期看到对方日记数与回复数 | 通过 | `activityOf()` 常驻按日聚合 `entries` / `notes`，`.date-activity` 文案；无内容不显示 0 项 |
-| 进入某一天不得清掉其它日期提示（复审新增回归） | 通过（本地 API + 390×844 Edge） | 先在另一日期放 A 的日记，调用 `/date/:id` 后 `activity` 数组逐项不变；`/timeline-seen` 返回 404；浏览器断言文案不含「新写/新回复」 |
-| A 自己新增不算对方新增 | 通过 | 断言 `activity[day].notes===0`、只统计 `author!==who` |
-| 一块文字/一条语音/一张照片/组合记录均可回应 | 通过 | `threadBlocks()` 映射 + `voiceReply` / `dayThreads` / `entry-all` |
-| 100 字内全文、超 100 字最多两行且可展开 | 通过（390×844 Edge） | `.block-copy.excerpt` / `.expand-copy`；`verify-cloud-preview.cjs` / `verify-iteration-v1.cjs` 改用 `row.blocks` 断言 |
-| 多处气泡定位、多轮回复归属、收起返回原位置、气泡数=对话数、无空气泡 | 通过 | `threadAction()` / `sheetUnderlay` / `refreshReplyCounts()` + 浏览器滚动位置断言 |
-| 390px 无横向溢出；3/10/30/90 秒语音条尺寸合理 | 通过（390×844 无头 Edge） | `--voice-seconds` 线性变量，`--voice-width` 78% 上限；浏览器测各秒数宽度与溢出 |
-| 照片、旧单段语音、补记、照片回应、纯语音 0/0 回应、PDF/JSON 旧数据兼容 | 通过（隔离 SQLite + 云模拟 + 静态审查） | `verify-date-photo.cjs` / `verify-photo-notes.cjs` / `verify-note-media.cjs` / `verify-pdf-export.cjs` / `verify-voice-preview.cjs` 适配后全通过 |
-| 两账户隔离不变、不减弱 RLS | 通过（静态审查 + 原有隔离测试） | 修正后无任何新增数据库变更；`verify-timeline-spec.cjs` 静态断言无时间戳链路、无 `recent`/`latest`/`recentOrigin` 与旧卡片样式残留，动态断言不发 PATCH |
-
-`tests/verify-timeline-spec.cjs` 输出：
-
-```text
-OK: 时间戳与旧卡片死代码清理、语音条线性公式与手机上限
-OK: 云端按日聚合、只查自己 slot、无时间戳探测/PATCH、无旧卡片查询
-OK: 内容顺序(草稿/日期/全文/导出/重试)、旧数据兼容、常驻按日对方数(查看不清除/不算自己)与对话分组
-OK: 390px 首页无重复卡片/日期活动提示、内容块顺序、语音条 3/10/30/90 秒、100 字两行折叠、气泡定位与滚动位置
-OK: PRODUCT_TIMELINE_SPEC.md 验收清单全部通过（本地/模拟，不含真实 Supabase 与实体手机）
-```
-
-### 9.5 提交、数据库/线上状态与未解决限制
-
-分阶段提交（均只在 `opt/timeline-unify-20261223`）：首轮七个 `1766049` 两端 API 契约与活动统计、`13ad24e` 首页与时间线、`e83c2b6` 语音条与样式、`941ca93` 当时的迁移脚本、`802a6f5` 旧测试适配、`198cb5e` 验收脚本、`bfba6eb` 迭代报告；复审修正四个 `6548374` 提示改常驻按日数、`cdc339f` 删旧查询与死样式、`734a2aa` 验收脚本适配、以及本节文档提交。
-
-- **数据库/RLS**：本轮**未执行任何生产 SQL、未改 RLS**；复审后连 `cloud/timeline-seen.sql` 也不需要，该脚本已移除，线上无需新的迁移。`cloud/entry-segments.sql` 已由用户在 Supabase SQL Editor 执行成功并确认多段语音校验函数支持片段（见 §10.2），故线上 `segmentsReady=true`、云端多段语音已启用，不再是单段降级模式。
-- **部署**：未部署、未推送、未合并 main；线上代码仍是 `main` `ff8f7ef` 对应版本。`site/app.bundle.js` 按当前源码重新生成为 `35a101e075`（75272 bytes，被 `.gitignore` 忽略），`node --check` 通过；`site/index.html` 仍为外部改动的 `app.bundle.js?v=1ba1ccedeb`，两者版本参数不一致是刻意保留外部改动的结果，将来部署需由构建/发布流程处理，**本轮不得覆盖该文件**。`PRODUCT_TIMELINE_SPEC.md` 已按复审意见纳入版本控制。
-- **未解决限制**：真实 Supabase RLS、真实麦克风与实体手机、真实线上 Pages 行为均未实测；证据仅为 390×844 无头 Edge、隔离 SQLite、REST/Storage 模拟与 SQL 文本静态审查。常驻文案未在线上页面确认（需部署后刷新）；PDF 只放语音时长占位，完整备份 JSON 含每段音频。
-
-## 10. 复审修正与线上状态更新（2026-12-23 22:34 起 GMT+8）
-
-用户只读复核后指出三处问题并明确「暂时不建议推送或合并」。本节记录修正内容、状态证据来源与验证结果；**全程未推送、未合并 main、未部署、未执行生产 SQL/RLS**。
-
-### 10.1 三处修正
-
-| 复审意见 | 修正结果 | 提交 |
-| --- | --- | --- |
-| ① 账户级 `timeline_seen_at` 进入任意一天即更新，会清掉其它没看过日期的提示 | 按 §6 退化路径改为**常驻按日对方日记数/回复数**，文案去掉「新」字；删除 `seenReady` 探测、`seenAt`、`stamp=gt.` 过滤、`/timeline-seen` 两端接口与 `settings` 时间戳键，移除 `cloud/timeline-seen.sql`，线上无需新迁移 | `6548374` |
-| ② 两端仍查询/生成 `recent`、`latest`，CSS 留着旧卡片样式 | 云端删 3 条旧查询并把归档与两类统计合并为一次 `Promise.all`，本地端删 2 段 SQL 与返回字段；CSS 删 `.latest-entry*` / `.reply-area` 等 15 行，`app.js` 删恒为 false 的 `recentOrigin`；保留仍被时间线使用的 `.excerpt` / `.short` | `cdc339f` |
-| ③ 交付文档线上状态过期；规范文档未跟踪 | 更新 `README.md`、`cloud/README.md`、§7.4 / §8.3 历史状态注记、§9.2 / §9.4 / §9.5 与本节；`PRODUCT_TIMELINE_SPEC.md` 仅 `git add`、内容不改，纳入版本控制 | `734a2aa`（测试适配）与本节文档提交 |
-
-`site/index.html` 的外部改动 `app.bundle.js?v=1ba1ccedeb` 与全部异常未跟踪文件仍保持原样，未清理、未覆盖、未夹带。
-
-### 10.2 线上状态（证据来源：用户核对，非本环境实测）
-
-- `cloud/entry-segments.sql` **已由用户在 Supabase SQL Editor 执行成功**，且多段语音校验函数已确认支持片段。因此线上 `segmentsReady=true`、云端多段语音已启用，**不再是单段语音降级模式**；§1–§8 与 §7.4 / §8.3 中「迁移未执行 / `segmentsReady=false`」均为当时的历史记录，已被此状态取代。
-- 本环境没有 Supabase SQL Editor 授权，也没有对上述执行结果做独立在线探测；该结论以用户核对为准，不声称本环境验证过生产库。
-- `cloud/voice-cleanup.sql` / `cloud/photo-notes.sql` 的执行状态未在本次复核中确认，仍以线上实际列与策略为准；若日后重跑 `photo-notes.sql`，需再重跑 `entry-segments.sql` 以恢复兼容的 `validate_note_range()`（见 `cloud/README.md`）。
-- **线上代码与线上数据库分开**：本轮代码仍未部署、未推送、未合并 main，线上网站仍为 `main` `ff8f7ef` 对应的代码版本；数据库变更已生效不等于本轮时间线代码已上线。
-
-### 10.3 验证结果
-
-- 全套 `tests/verify-*.cjs` **17/17 通过**；`node --check`（`server.cjs`、`site/cloud.js`、`site/app.js`、`site/app.bundle.js`）与 `git diff --check` 通过。
-- 新增回归断言：另一日期先放 A 的日记，调用 `/date/:id` 前后 `activity` 数组逐项不变；`/timeline-seen` 返回 404；云端模拟断言无 `timeline_seen_at` 探测、无 PATCH、无 `limit=1` / `limit=60` / 关联正文查询；浏览器断言首页文案不含「新写/新回复」。
-- 静态审查断言：`cloud/timeline-seen.sql` 不再存在，运行时代码无 `timeline_seen` / `seenReady` / `seenAt` / `recent` / `latest` / `recentOrigin` 残留，CSS 无旧卡片样式且保留 `.excerpt` / `.short`。
-- 原有验收（内容顺序、失败重试、100 字折叠、气泡定位与滚动位置、390px 语音条与兼容）复跑仍通过，详见 §9.4。真实 Supabase RLS 与真机体验仍按 §9.5 的限制看待。
-
-### 10.4 发布前资源版本引用核对（用户只读复核提出）
-
-用户复核后将本批改动签收为「待合并候选」，同时指出：工作区 `site/index.html` 仍是外部改动（`app.bundle.js?v=1ba1ccedeb`），与本轮构建产物版本不一致，部署前必须解决，且不能覆盖该外部改动。用户此次只做只读检查，未重跑测试。
-
-**核对结论：现有 Pages 流程已能在 CI 内自洽解决版本引用，无需改 `site/index.html`，也无需改 workflow。**
-
-- 机制：`.github/workflows/pages.yml` 在 `upload-pages-artifact` 前执行 `node scripts/build.cjs`；该脚本在 CI 检出副本里重新拼接 `site/app.bundle.js`，再按同一产物哈希改写 `site/index.html` 的 `app.bundle.js?v=` 与 `data-pdf-lib=...?v=`。CI 检出的是 `main` 上的 `site/index.html`（`v=d3ecd2d492`），不是工作区的 `v=1ba1ccedeb`；写入的也只是 CI 副本，用户工作区文件不受影响。
-- 隔离验证：`git archive HEAD` 导出到临时目录 → 运行 `scripts/build.cjs` → 比对 → 清理，全程不碰工作区、不部署。
-
-| 核对项 | 结果 |
-| --- | --- |
-| CI 检出源码生成的 `app.bundle.js` hash | `1666c843c5` |
-| CI `index.html` 写入的 bundle 版本 | `1666c843c5`（一致） |
-| CI PDF 库 hash / `data-pdf-lib` 版本 | `e407401e1d` / `e407401e1d`（一致） |
-| CI bundle 是否残留已删除的时间戳链路 | 否 |
-
-- **行尾差异说明**：仓库内为 LF、工作区部分文件为 CRLF（`git ls-files --eol`），故本地手工拼接的 bundle 为 `35a101e075`，与 CI 检出 LF 后的 `1666c843c5` 不同；CI 用自己产物的哈希写版本参数，各自自洽，不影响正确性。工作区 `site/app.bundle.js` 被 `.gitignore` 忽略，不进提交；外部改动的 `site/index.html` 未夹带进任何提交。
-
-发布前的约束与核对步骤：
-
-1. 合并只能使用本分支的提交，`main` 仍为 `ff8f7ef`；**不要把工作区 `site/index.html` 的 `v=1ba1ccedeb` 提交或覆盖**，一旦夹带即等于覆盖该外部改动。
-2. 合并触发 Pages 后，在 Actions run 与线上页面确认 `app.bundle.js?v=1666c843c5`（若合并内容有变需重新计算）、`data-pdf-lib` 版本一致，再打开线上页面确认时间线界面。
-3. 本轮仍**未推送、未合并、未部署**；以上是发布前条件与证据，不代表已执行部署。

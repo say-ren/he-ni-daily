@@ -50,11 +50,11 @@ class CDP{
       document.querySelector('#password').value=${JSON.stringify(accounts.A)};
       document.querySelector('#login form button[type=submit],#login form button.primary').click();
       for(let i=0;i<60&&!document.querySelector('#home');i++)await new Promise(r=>setTimeout(r,100));
-      return {months:document.querySelectorAll('#home .month').length,dates:document.querySelectorAll('#home .date-link').length,more:!!document.querySelector('#home [data-action=moreDates]'),activity:document.querySelector('#home .date-activity')?.textContent||''};
+      return {months:document.querySelectorAll('#home .month').length,dates:document.querySelectorAll('#home .date-link').length,more:!!document.querySelector('#home [data-action=moreDates]'),recent:document.querySelector('#home .reply-source')?.textContent||''};
     `);
     assert.equal(initial.months,3,'首页初始只显示最近 3 个月');
     assert.equal(initial.more,true,'应显示加载更早日期入口');
-    assert.ok(initial.activity.includes('茜茜'),'日期行应显示对方新增活动: '+initial.activity);
+    assert.ok(initial.recent.includes('原句 · 第'),'最近回复应带原句: '+initial.recent);
     const expanded=await cdp.eval(`
       document.querySelector('#home [data-action=moreDates]').click();
       for(let i=0;i<60&&document.querySelector('#home [data-action=moreDates]');i++)await new Promise(r=>setTimeout(r,100));
@@ -67,18 +67,20 @@ class CDP{
     const oldDate=await cdp.eval(`
       const links=[...document.querySelectorAll('#home .date-link')];
       links[links.length-1].click();
-      for(let i=0;i<60&&!document.querySelector('#datePage .timeline-entry');i++)await new Promise(r=>setTimeout(r,100));
-      return {text:document.querySelector('#datePage .timeline-entry')?.textContent||'',count:document.querySelectorAll('#datePage .timeline-entry').length};
+      for(let i=0;i<60&&!document.querySelector('#datePage .entry');i++)await new Promise(r=>setTimeout(r,100));
+      return {text:document.querySelector('#datePage .entry,.datePage .quick-entry')?.textContent||'',count:document.querySelectorAll('#datePage .entry,#datePage .quick-entry,#datePage .voice-entry').length};
     `);
     assert.ok(oldDate.count>0,'旧月份日期应能按需打开');
     const quote=await cdp.eval(`
-      document.querySelector('#datePage .block-bubble')?.click();
+      document.querySelector('#datePage [data-action=home]')?.click();
+      for(let i=0;i<60&&!document.querySelector('#home');i++)await new Promise(r=>setTimeout(r,100));
+      document.querySelector('#home .reply-line').click();
       for(let i=0;i<80&&!document.querySelector('#thread #msgs');i++)await new Promise(r=>setTimeout(r,100));
       return {quote:document.querySelector('#thread .quote')?.textContent||'',msg:document.querySelector('#thread .message-text')?.textContent||''};
     `);
-    assert.ok(quote.quote.length>0,'日期页气泡应定位到对应原句');
+    assert.ok(quote.quote.length>0,'最近回复应跳转到原句');
     assert.equal(quote.msg,'这是旧日记上的原句回复','应打开对应批注对话');
-    console.log('OK: 首页按月展开('+initial.months+'→'+expanded.months+') / 日期活动提示 / 旧月份日期按需打开 / 气泡定位对话均正常');
+    console.log('OK: 首页按月展开('+initial.months+'→'+expanded.months+') / 旧月份日期按需打开 / 最近回复跳转原句均正常');
   }finally{
     try{ws?.close()}catch{};try{require('./browser-helper.cjs').killTree(browser)}catch{};
     await Promise.all([browser?waitForExit(browser):Promise.resolve()]);

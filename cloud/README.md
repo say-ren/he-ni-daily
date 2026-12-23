@@ -13,4 +13,4 @@
 
 执行顺序要点：`entry-segments.sql` 与 `photo-notes.sql` 会先后覆盖同一个 `validate_note_range()`，**若之后重跑 `photo-notes.sql`，必须再重跑 `entry-segments.sql` 以恢复兼容函数**，否则纯多段语音日记的 `0/0` 回应会失效。两个脚本都幂等。`entry-segments.sql` 与 `voice-cleanup.sql` 创建同名同义的 `cleanup_voices` 策略，先 drop 再 create，重复执行结果一致。
 
-现有线上项目已执行 1–4，以及第 6 步 `entry-segments.sql`（2026-12-23 由用户在 Supabase SQL Editor 执行成功，并确认多段语音校验函数已支持片段）。`site/cloud.js` 的 `select=segments&limit=0` 探测因此为 `segmentsReady=true`，云端多段语音不再降级为单段模式。第 5 步两份增量迁移是否已在生产库执行，以线上实际列与策略为准；若日后重跑 `photo-notes.sql`，需再重跑 `entry-segments.sql` 恢复兼容函数。不要在生产库直接重跑 `schema.sql`。修改数据库结构前，先检查现有约束、策略与数据，准备增量迁移并验证两个授权账户及未授权账户的权限。
+现有线上项目已执行 1–4；**`entry-segments.sql` 尚未在 Supabase SQL Editor 执行**，执行前代码会自动降级为单段语音。不要在生产库直接重跑 `schema.sql`。修改数据库结构前，先检查现有约束、策略与数据，准备增量迁移并验证两个授权账户及未授权账户的权限。

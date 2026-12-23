@@ -112,8 +112,7 @@ async function verifyCloud(){
 
   const date=await api('/date/7?from=2026-12-23T00:00:00.000Z&to=2026-12-24T00:00:00.000Z');
   assert.deepEqual(date.entries[0].voice_segments.map(s=>s.index),[0,1],'日期页语音顺序与全文一致');
-  assert.deepEqual(date.entries[0].segments.map(s=>s.kind),['voice','photo','voice'],'日期页应带有序片段');
-  assert.deepEqual(date.entries[0].blocks.map(b=>b.kind),['text','voice','photo','text','voice'],'日期页文字/照片/语音块按创作顺序');
+  assert.equal(date.entries[0].segments,undefined,'日期页不应带完整片段');
   const v1=await api('/entry-voice/7/1');assert.equal(v1.audio_seconds,4);
 
   const backup=await api('/export');
@@ -176,9 +175,7 @@ async function verifyLocal(){
     assert.equal((await call('/entries/'+id,undefined,other)).body.entry.segments.length,3,'另一账号应能读取片段');
     assert.equal((await call('/entry-voice/'+id+'/1',undefined,other)).body.audio_seconds,4,'另一账号应能取第二段语音');
     const date=(await call('/date/'+id)).body.entries.find(v=>v.id===id);
-    assert.deepEqual(date.voice_segments.map(s=>s.index),[0,1]);
-    assert.deepEqual(date.segments.map(s=>s.kind),['voice','photo','voice'],'日期页应带有序片段');
-    assert.deepEqual(date.blocks.map(b=>b.kind),['text','voice','photo','text','voice'],'日期页文字/照片/语音块按创作顺序');
+    assert.deepEqual(date.voice_segments.map(s=>s.index),[0,1]);assert.equal(date.segments,undefined);
     assert.deepEqual((await call('/export')).body.entries.find(v=>v.id===id).segments.map(s=>s.kind),['voice','photo','voice']);
     assert.equal((await call('/entries',{body:'第一段文字\n第二段文字',photo:jpeg,photoAt:5,segments,...meta})).body.id,id,'重试不得重复发布');
     // 非法片段不得写入，也不影响既有日记。

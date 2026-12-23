@@ -1,4 +1,4 @@
-// 验证云端首页摘要契约：只查紧凑归档 id+stamp 与对方按日写作/回复数；日期页/全文按需取。
+// 验证云端首页摘要契约：只查归档 id+stamp、对方最近 1 条和少量最近回复；日期页/全文按需取。
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..');
 const url='https://example.supabase.co';
@@ -51,23 +51,14 @@ vm.runInContext(fs.readFileSync(path.join(root,'site','cloud.js'),'utf8'),sandbo
   assert.equal(feed.archive.length,3,'归档应包含全部日期的 id+stamp');
   assert.equal(feed.entries,undefined,'首页不应返回逐条正文');
   assert.equal(feed.archive[0].body,undefined,'归档摘要不应含正文');
-  assert.equal(feed.latest,undefined,'首页不应再返回旧最近日记卡片数据');
-  assert.equal(feed.recent,undefined,'首页不应再返回旧最近回复卡片数据');
-  assert.equal(feed.seenReady,undefined,'不应再探测查看时间戳列');
-  assert.equal(feed.seenAt,undefined,'不应再返回查看时间戳');
-  const today=feed.activity.find(v=>v.date==='2026-12-23'),earlier=feed.activity.find(v=>v.date==='2026-12-20');
-  assert.equal(today.entries,1,'对方当天写作数按日统计');
-  assert.equal(today.notes,2,'对方当天回复数按日统计');
-  assert.equal(earlier.notes,1,'不同日期的回复数分别计数');
+  assert.equal(feed.latest.id,1,'应返回对方最近写的一条');
+  assert.equal(feed.latest.preview_truncated,true,'对方长内容应标记截断');
+  assert.equal(feed.recent.length,2,'最近回复按原句去重后取少量');
+  assert.equal(feed.recent[0].body,'对方最近回复二','回复应按时间倒序');
   assert.ok(calls.some(u=>u.includes('entries?select=id,stamp')),'首页应查紧凑归档');
-  assert.ok(calls.some(u=>u.includes('/rest/v1/entries?')&&u.includes('select=stamp&author=eq.A')),'应查对方按日写作数');
-  assert.ok(calls.some(u=>u.includes('/rest/v1/notes?')&&u.includes('select=stamp&author=eq.A')),'应查对方按日回复数');
-  assert.equal(calls.filter(u=>u.includes('author=eq.A')&&u.includes('select=stamp')).length,2,'统计查询不得重复');
+  assert.ok(calls.filter(u=>u.includes('author=eq.A')).length>=2,'对方最近内容与回复应按作者过滤');
   assert.ok(!calls.some(u=>u.includes('/rest/v1/entries?')&&u.includes('select=*')),'首页不得拉取全量正文');
-  assert.ok(!calls.some(u=>/[?&]limit=1(?:&|$)/.test(u)),'首页不再查询对方最近一条');
-  assert.ok(!calls.some(u=>/[?&]limit=60(?:&|$)/.test(u)),'首页不再限量拉取最近回复');
-  assert.ok(!calls.some(u=>u.includes('entries(body,stamp)')),'首页不再查询最近回复的关联正文');
-  assert.ok(!calls.some(u=>u.includes('timeline_seen_at')),'首页不再探测或读取查看时间戳');
+  assert.ok(!calls.some(u=>u.includes('entries(body,stamp)')&&!u.includes('limit=60')),'首页批注关联正文必须限量');
   const callsBeforeDate=calls.length;
   const date=await sandbox.window.cloudApi('/date/1?from=2026-12-22T16:00:00.000Z&to=2026-12-23T16:00:00.000Z');
   assert.equal(date.entries.length,2,'日期页应只取当天内容');
@@ -78,5 +69,5 @@ vm.runInContext(fs.readFileSync(path.join(root,'site','cloud.js'),'utf8'),sandbo
   assert.equal(full.paging.day.length,2,'全文应返回同日相邻记录用于翻页');
   assert.equal(full.paging.newer,null,'最新一条没有更新的记录');
   assert.equal(full.paging.older.id,2,'应返回紧邻的更早记录');
-  console.log('OK: 云端首页只读紧凑归档+对方按日写作/回复数，旧卡片与时间戳请求已移除，日期与全文按需加载');
+  console.log('OK: 云端首页只读紧凑归档+对方最近一条+少量回复，日期与全文按需加载，回复计数与翻页完整');
 })().catch(e=>{console.error(e);process.exitCode=1});

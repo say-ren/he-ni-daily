@@ -174,7 +174,7 @@ const stub=`
     const before=window.__micCalls;
     document.querySelector('#home [data-action^="date:"]').click();
     for(let i=0;i<60&&!document.querySelector('#datePage');i++)await new Promise(r=>setTimeout(r,100));
-    document.querySelector('#datePage [data-action^="dayThreads:"]').click();
+    document.querySelector('#datePage [data-action^="quickReply:"]').click();
     for(let i=0;i<60&&!document.querySelector('#thread #voiceComposer .voice-record');i++)await new Promise(r=>setTimeout(r,100));
     const box=document.querySelector('#thread #voiceComposer');
     const idle={micCalls:window.__micCalls-before,state:box.dataset.state,title:box.querySelector('.voice-record span').textContent};

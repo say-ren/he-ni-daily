@@ -89,23 +89,6 @@ function clean(value,max) {
 const previewOf=body=>Array.from(body.replace(/[\r\n]/g,'')).length<=100?body:Array.from(body).slice(0,120).join('');
 const truncatedOf=body=>Array.from(body.replace(/[\r\n]/g,'')).length>100;
 const dayBounds=stamp=>{const d=new Date(stamp),start=new Date(d.getFullYear(),d.getMonth(),d.getDate());return [start.toISOString(),new Date(start.getTime()+86400000).toISOString()]};
-// 对方按日写下的日记数/回复数：只统计另一个账户，不维护查看时间戳或逐条已读状态。
-const dateKey=stamp=>{const d=new Date(stamp);return Number.isNaN(d.getTime())?null:d.toLocaleDateString('sv-SE')};
-function activityOf(who){
-  const other=who==='A'?'B':'A',byDate=new Map();
-  const bump=(rows,field)=>{for(const row of rows){
-    if(!Number.isFinite(Date.parse(row.stamp)))continue;
-    const key=dateKey(row.stamp);if(!key)continue;
-    const value=byDate.get(key)||{date:key,entries:0,notes:0};value[field]++;byDate.set(key,value);
-  }};
-  bump(db.prepare('SELECT stamp FROM entries WHERE author=?').all(other),'entries');
-  bump(db.prepare('SELECT stamp FROM notes WHERE author=?').all(other),'notes');
-  return [...byDate.values()];
-}
-function threadsOf(id){
-  return db.prepare('SELECT start,end,target,photo_at,count(*) AS count FROM notes WHERE entry=? GROUP BY start,end,target,photo_at').all(id)
-    .map(r=>({entry:id,start:r.start,end:r.end,target:r.target||'text',photo_at:r.photo_at??null,count:r.count}));
-}
 const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
@@ -141,9 +124,16 @@ const server=http.createServer(async(req,res)=>{
       sessions.delete(token);res.setHeader('Set-Cookie','session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');return json(res,200,{});
     }
     if(!post && req.method==='GET' && route==='/entries'){
-      return json(res,200,{who,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,segmentsReady:true,
-        activity:activityOf(who),
-        first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
+      const other=who==='A'?'B':'A';
+      const recent=db.prepare(`
+        SELECT n.entry,n.start,n.end,n.target,n.photo_at,n.body,n.stamp,n.audio_seconds,e.body AS original,e.stamp AS written
+        FROM notes n JOIN entries e ON e.id=n.entry
+        WHERE n.author=? AND n.id IN (SELECT max(id) FROM notes WHERE author=? GROUP BY entry,start,end,target)
+        ORDER BY n.id DESC LIMIT 3`).all(other,other).map(({original,...item})=>({...item,
+          quote:item.target==='photo'?'照片':original.slice(item.start,item.end)||'这条语音'}));
+      const latestRow=db.prepare('SELECT id,author,stamp,body,audio_seconds,(SELECT count(*) FROM json_each(segments)) AS segment_count FROM entries WHERE author=? ORDER BY stamp DESC,id DESC LIMIT 1').get(other);
+      const latest=latestRow?{id:latestRow.id,author:latestRow.author,stamp:latestRow.stamp,preview:previewOf(latestRow.body),preview_truncated:truncatedOf(latestRow.body),audio_seconds:latestRow.audio_seconds,voice_count:(latestRow.segment_count||0)+(latestRow.audio_seconds?1:0)}:null;
+      return json(res,200,{who,recent,latest,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,segmentsReady:true,first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
         archive:db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all()});
     }
     if(req.method==='GET' && /^\/date\/\d+$/.test(route)){
@@ -157,22 +147,10 @@ const server=http.createServer(async(req,res)=>{
         (SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count
         FROM entries WHERE julianday(stamp)>=julianday(?) AND julianday(stamp)<julianday(?) ORDER BY stamp ASC,id ASC`).all(from,to);
       return json(res,200,{stamp:selected.stamp,from,to,entries:rows.map(({preview_truncated,segments,body,audio,audio_seconds,...item})=>{
-        const ordered=segmentsOf({body,segments,audio,audio_seconds,photo:item.photo,photo_at:item.photo_at});
-        const voice=ordered.filter(s=>s.kind==='voice').map(s=>({index:s.index,position:s.position,audio_seconds:s.audio_seconds}));
-        // 日期页有序预览块：文字按片段位置切片后各自做 100 字摘要，换行与段落不拆块。
-        const blocks=[];let cursor=0;
-        const pushText=(value,a,b)=>{if(value&&value.trim())blocks.push({kind:'text',preview:previewOf(value),truncated:truncatedOf(value),start:a,end:b})};
-        for(const s of ordered){
-          const pos=Math.max(cursor,Math.min(body.length,Number(s.position)||0));
-          if(pos>cursor){pushText(body.slice(cursor,pos),cursor,pos);cursor=pos}
-          if(s.kind==='photo')blocks.push({kind:'photo'});
-          else if(s.kind==='voice')blocks.push({kind:'voice',index:s.index,audio_seconds:s.audio_seconds});
-        }
-        if(cursor<body.length)pushText(body.slice(cursor),cursor,body.length);
+        const voice=segmentsOf({body,segments,audio,audio_seconds,photo:item.photo,photo_at:item.photo_at})
+          .filter(s=>s.kind==='voice').map(s=>({index:s.index,position:s.position,audio_seconds:s.audio_seconds}));
         return {...item,audio_seconds:audio_seconds??voice[0]?.audio_seconds??null,
-          preview_truncated:Boolean(preview_truncated),voice_segments:voice,
-          segments:ordered.map(({kind,position,index,audio_seconds:seconds})=>({kind,position,index,audio_seconds:seconds})),
-          blocks,threads:threadsOf(item.id)};
+          preview_truncated:Boolean(preview_truncated),voice_segments:voice};
       })});
     }
     if(req.method==='GET' && /^\/entry-voice\/\d+(?:\/\d+)?$/.test(route)){
