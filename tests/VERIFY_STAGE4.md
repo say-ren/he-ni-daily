@@ -166,3 +166,64 @@ and not exists (select 1 from public.notes n where n.audio_path=name)
 - 分支内为分阶段提交，**未合并 main、未推送线上部署、未执行线上 SQL**；线上仍是 `7af92a1` 对应代码 + 单段语音降级，`segmentsReady=false`。
 - 待用户验收「迁移差异 + 权限测试结果」后，再由用户在 Supabase SQL Editor 执行**补正后的** `cloud/entry-segments.sql`（按 §7.3 先做只读检查，按 §7.4 复核），刷新首页后才会出现多段语音入口。
 - 真实 Supabase 的 RLS 行为、真实麦克风与实体手机仍未实测；PDF 只放语音时长占位，完整备份 JSON 含每段音频。
+
+## 9. 时间线与内容展示统一（2026-12-23 21:20–22:00 GMT+8）
+
+按 `PRODUCT_TIMELINE_SPEC.md` 在独立分支 `opt/timeline-unify-20261223`（基于 main `ff8f7ef`）实现。**未部署、未执行生产数据库 SQL/RLS、未合并 main；`site/index.html` 的外部改动与 8 个异常未跟踪文件全程未清理、未覆盖、未提交。**
+
+### 9.1 移除与保留、内容顺序实现
+
+- 移除首页 `latest`（最近日记）与 `recentRows`/`reply-area`（最近回复）卡片，及 `moreReplies` / `recent` 分支；`home()` 只保留日期归档、当前轮写提示与 `.date-activity` 活动文案。
+- 不另建重复顺序来源：继续复用 `entries.segments`。`site/cloud.js` 的 `orderedSegments()` / `previewBlocks()` 与 `server.cjs` 的 `segmentsOf()` 把片段折算为 `row.blocks`；`site/app.js` 的 `contentBlocks(row)` 优先读 `row.blocks`，否则按 `segments` 的 `position` 切连续文字，换行与段落不拆块。云端与本地两端 `/date/:id` 均返回 `segments` / `blocks` / `threads`。
+- 编辑页 `blocks` → `composePayload()` → `segments` 的顺序即日期页 `.timeline-blocks`、原文页、对话引用、PDF/JSON 导出的顺序；`updateMarks()` 倒序插入媒体块以保留同 `position` 片段顺序。旧 `audio_path` / 本地 `audio` 仍折算成兼容文末片段，历史内容与批注位置不改写。
+
+### 9.2 活动时间戳存放位置与最小权限
+
+- 时间戳放在 **`public.members.timeline_seen_at timestamptz`（每账户一行，按账户持久化，不存设备本地）**，迁移脚本 `cloud/timeline-seen.sql` 只写不执行。
+- 权限增量：`grant update(timeline_seen_at)`（列级，不给整表 update）；新增精确策略 `update_own_timeline_seen`：`using(user_id=auth.uid()) with check(user_id=auth.uid())`；读取沿用已有 `own_membership`，统计对方新增沿用已有 `read_entries` / `read_notes`。**不新增 select 策略、不读对方时间戳、不修改/放宽任何现有策略、不加新表新桶。**
+- 云端 `/entries` 用 `members?select=timeline_seen_at&limit=0` 探测 `seenReady`，以 `stamp=gt.<seenAt>` 只查另一账户的新增 `entries` / `notes`，`activityOf()` 按设备本地日历日聚合；进入日期页调用 `/timeline-seen` PATCH 自己一行。未迁移时 `seenReady=false`：仍返回 `activity`，但按对方全部按日写作数/回复数展示且文案去掉「新」字，且不发 PATCH。
+- 本地端 `server.cjs` 复用已有 `settings` 表以 `timeline-seen-<who>` 持久化，返回 `seenReady:true`，两端契约一致。
+- 回退（脚本文件头已给可直接执行段落）：`drop policy` → `revoke update(timeline_seen_at)` → `drop column`；列删除只丢时间戳，前端自动降级，不影响日记/回应数据。
+
+### 9.3 页面密度、折叠与对话
+
+- 日期页 `.timeline-entry` 按发布时间从早到晚，内部按创作顺序展示文字/照片/语音块；文字块 `.block-copy` 用 `Array.from(text.replace(/[\r\n]/g,'')).length` 判 100 字，短内容显示全文，长内容 `.excerpt` 最多两行 + `.expand-copy` 展开/收起。**100 字规则只控制预览，不再决定能否回应。**
+- `threadBlocks()` / `threadAction()` 把文字批注、照片回应、纯语音 `0/0` 回应、整篇回应映射到对应内容块或尾部对话入口；`.block-bubble` 放在对应块旁，无对话不显示空气泡；`.entry-all` 提供整篇对话列表。`thread()` 用 `sheetUnderlay` 在收起时回到日期页或原文并保持滚动位置，对话面板只显示单一目标引用/缩略图/语音条/简短上下文（`voiceQuote` / `wholeQuote` / `quoteVoice`）。
+- `refreshReplyCounts()` 同步更新 `.entry-all` 文案与 `aria-label`；触碰文字/媒体预览进原文（`quickRead`），点气泡进对应对话（`dayBubble`），热区分离。
+- 语音条：`site/player.js` 写 `--voice-seconds`，CSS `--voice-width:min(78%,calc(120px + max(0px,(var(--voice-seconds,1) - 1) * 4px)))`，播放按钮与准确时长在总宽度内，`.entry-audio{min-width:0}`、`.msg .voice-slot{width:100%}` 防止 390px 挤压溢出。`.excerpt` 由 3 行改 2 行。
+
+### 9.4 验收清单逐项结果
+
+新增 `tests/verify-timeline-spec.cjs`，并适配 8 个旧脚本；全套 `tests/verify-*.cjs` **17/17 通过**。
+
+| 规范 §9 验收项 | 结果 | 证据 |
+| --- | --- | --- |
+| 内容顺序：草稿/日期/全文/照片回应引用/对话/导出一致 | 通过（本地 + REST/Storage 模拟） | `文字 A → 语音 1 → 文字 B → 照片 → 语音 2` 在日期页、全文、JSON 导出、对话目标映射中顺序一致；`verify-entry-segments-api.cjs` 期望 `['text','voice','photo','text','voice']` |
+| 发表失败重试不丢媒体、不重复日记 | 通过 | `verify-timeline-spec.cjs` 失败重试段 + `verify-upload-retry.cjs` / `verify-save-retry.cjs` / `verify-browser-retry.cjs` |
+| A 写一条、回一条；B 首页按日期看到对方新增日记数与回复数 | 通过 | `activityOf()` 按日聚合 `entries` / `notes`，`.date-activity` 文案；无新增不显示 0 项 |
+| B 进日期后提示更新、切换设备仍一致 | 通过（模拟另一会话读同一账户时间戳） | `/timeline-seen` 按账户持久化；本地端 `settings` 键同源 |
+| A 自己新增不算对方新增 | 通过 | 断言 `activity[day].notes===0`、只统计 `author!==who` |
+| 一块文字/一条语音/一张照片/组合记录均可回应 | 通过 | `threadBlocks()` 映射 + `voiceReply` / `dayThreads` / `entry-all` |
+| 100 字内全文、超 100 字最多两行且可展开 | 通过（390×844 Edge） | `.block-copy.excerpt` / `.expand-copy`；`verify-cloud-preview.cjs` / `verify-iteration-v1.cjs` 改用 `row.blocks` 断言 |
+| 多处气泡定位、多轮回复归属、收起返回原位置、气泡数=对话数、无空气泡 | 通过 | `threadAction()` / `sheetUnderlay` / `refreshReplyCounts()` + 浏览器滚动位置断言 |
+| 390px 无横向溢出；3/10/30/90 秒语音条尺寸合理 | 通过（390×844 无头 Edge） | `--voice-seconds` 线性变量，`--voice-width` 78% 上限；浏览器测各秒数宽度与溢出 |
+| 照片、旧单段语音、补记、照片回应、纯语音 0/0 回应、PDF/JSON 旧数据兼容 | 通过（隔离 SQLite + 云模拟 + 静态审查） | `verify-date-photo.cjs` / `verify-photo-notes.cjs` / `verify-note-media.cjs` / `verify-pdf-export.cjs` / `verify-voice-preview.cjs` 适配后全通过 |
+| 两账户隔离不变、不减弱 RLS | 通过（脚本静态审查 + 原有隔离测试） | `cloud/timeline-seen.sql` 只加列级 grant 与精确 update 策略；`verify-timeline-spec.cjs` 断言脚本不出现 `drop policy` 现有策略名、只 PATCH 自己一行 |
+
+`tests/verify-timeline-spec.cjs` 输出：
+
+```text
+OK: 迁移脚本最小权限与可回退、语音条线性公式与手机上限
+OK: 云端按账户时间戳探测/按日聚合/只改自己一行/未迁移降级不发 PATCH
+OK: 内容顺序(草稿/日期/全文/导出/重试)、旧数据兼容、活动提示(对方按日计数/跨设备/不算自己)与对话分组
+OK: 390px 首页无重复卡片/日期活动提示、内容块顺序、语音条 3/10/30/90 秒、100 字两行折叠、气泡定位与滚动位置
+OK: PRODUCT_TIMELINE_SPEC.md 验收清单全部通过（本地/模拟，不含真实 Supabase 与实体手机）
+```
+
+### 9.5 提交、数据库/线上状态与未解决限制
+
+分阶段提交（均只在 `opt/timeline-unify-20261223`）：`1766049` 两端 API 契约与活动统计、`13ad24e` 首页与时间线、`e83c2b6` 语音条与样式、`941ca93` 迁移脚本、`802a6f5` 旧测试适配、`198cb5e` 验收脚本、以及本节文档提交。
+
+- **数据库/RLS**：`cloud/timeline-seen.sql` 仅为脚本，线上 `timeline_seen_at` 列、列级 grant 与 `update_own_timeline_seen` 策略**均未生效**；未执行任何生产 SQL，未改弱 RLS。云端线上仍按未迁移降级（按日对方写作数/回复数、无「新」字），此为代码设计，未在线上实测。
+- **部署**：未部署、未推送、未合并 main。`site/app.bundle.js` 按当前源码重新生成为 `34916add3f`（74860 bytes，被 `.gitignore` 忽略），`node --check` 通过；`site/index.html` 仍为外部改动的 `app.bundle.js?v=1ba1ccedeb`，两者版本参数不一致是刻意保留外部改动的结果，将来部署需由构建/发布流程处理，**本轮不得覆盖该文件**。
+- **未解决限制**：真实 Supabase RLS 与列级授权、真实麦克风与实体手机、真实线上 Pages 行为均未实测；证据仅为 390×844 无头 Edge、隔离 SQLite、REST/Storage 模拟与 SQL 文本静态审查。`cloud/entry-segments.sql` 仍未执行，线上云端多段语音仍是单段降级模式；本轮时间线顺序在云端依赖 `segments`，未迁移前线上按兼容单段逻辑读取。PDF 只放语音时长占位，完整备份 JSON 含每段音频。
