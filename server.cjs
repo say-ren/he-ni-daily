@@ -130,7 +130,7 @@ const server=http.createServer(async(req,res)=>{
     if(!who) fail(401,'请登录');
     if(req.method==='GET' && route==='/export'){
       res.setHeader('Content-Disposition','attachment; filename="journal-backup.json"');
-      return json(res,200,{version:1,exported:new Date().toISOString(),entries:db.prepare('SELECT * FROM entries ORDER BY id').all(),notes:db.prepare('SELECT * FROM notes ORDER BY id').all(),additions:db.prepare('SELECT * FROM additions ORDER BY id').all()});
+      return json(res,200,{version:1,exported:new Date().toISOString(),entries:db.prepare('SELECT * FROM entries ORDER BY id').all(),notes:db.prepare('SELECT * FROM notes ORDER BY id').all(),additions:db.prepare('SELECT * FROM additions ORDER BY id').all(),drafts:db.prepare('SELECT * FROM drafts WHERE author=? ORDER BY id').all(who)});
     }
     if(post && route==='/logout'){
       sessions.delete(token);res.setHeader('Set-Cookie','session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');return json(res,200,{});

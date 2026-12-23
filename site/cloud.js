@@ -380,7 +380,7 @@ window.cloudApi = (() => {
       return tableName==='notes'?{note:await safeNoteMedia(row)}:{};
     }
     if (path === '/export') {
-      const [entries,notes,additions] = await Promise.all([table('entries'),table('notes'),table('additions')]);
+      const [entries,notes,additions,drafts] = await Promise.all([table('entries'),table('notes'),table('additions'),table('drafts')]);
       for (const entry of entries) {
         if (entry.photo) {
           const response = await fetch(await photoUrl(entry.photo));
@@ -399,7 +399,17 @@ window.cloudApi = (() => {
         const blob=await response.blob();
         note.audio=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});
       }
-      return { version: 1, exported: new Date().toISOString(), entries, notes, additions };
+      // 完整备份也要覆盖未发布的本人草稿；PDF 只绘制已发表内容，不受影响。
+      for(const draft of drafts){
+        for(const [key,pathKey] of [['photo','photo_path'],['audio','audio_path']]){
+          if(!draft[pathKey])continue;
+          const response=await fetch(await signedUrl(draftBucket,draft[pathKey]));
+          if(!response.ok)throw Error('草稿备份失败，请重试');
+          const blob=await response.blob();
+          draft[key]=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});
+        }
+      }
+      return { version: 1, exported: new Date().toISOString(), entries, notes, additions, drafts };
     }
     throw new Error('接口不存在');
   }
