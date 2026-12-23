@@ -147,9 +147,13 @@ async function home(background=false){
     const title=ym===month?'':'<h3 class="month">'+ym+'</h3>';month=ym;
     const weekday=stamp.toLocaleDateString('zh-CN',{weekday:'long'});
     const act=activity.get(dateKeyOf(stamp));
-    const written=act?.entries?esc(other)+'写下 '+act.entries+' 篇':'';
-    const replied=act?.notes?'留言 '+act.notes+' 条':'';
-    return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span class="date-main">'+weekday+'</span><span class="date-summary"><small class="date-activity">'+written+'</small><small class="date-activity">'+replied+'</small></span><i aria-hidden="true">›</i></button>'
+    // 右侧信息从固定起点依次落位：缺「写下」时由「留言」补第一格，两者都没有时给一句占位。
+    const hints=[];
+    if(act?.entries)hints.push(esc(other)+'写下 '+act.entries+' 篇');
+    if(act?.notes)hints.push(esc(other)+'留言 '+act.notes+' 条');
+    if(!hints.length)hints.push(esc(other)+'什么都没留下');
+    const summary=hints.map(text=>'<small class="date-activity">'+text+'</small>').join('');
+    return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span class="date-main">'+weekday+'</span><span class="date-summary">'+summary+'</span><i aria-hidden="true">›</i></button>'
   }).join('');
   const more=dateItems.length>visible.length?'<button class="date-more" data-action="moreDates">加载更早的日期</button>':'';
   page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div><div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+more+'</div>');

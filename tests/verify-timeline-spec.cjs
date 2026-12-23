@@ -87,6 +87,15 @@ async function verifyApi(){
   const threads=(await call('/date/'+id+q,undefined,B)).body.entries.find(v=>v.id===id).threads;
   assert.equal(threads.length,2,'同篇两处对话各自分组');
   assert.deepEqual(threads.map(t=>t.target).sort(),['photo','text'],'文字批注与照片回应分开定位');
+  // 造一个「对方只留言、没写日记」的日期，供浏览器验证右侧信息补位。
+  const quiet=new Date(morning.getTime()-48*3600000).toISOString();
+  const own=await call('/entries',{body:'B 前天写的',clientId:'11111111-2222-3333-4444-555555555555',stamp:quiet},B);
+  await call('/notes',{entry:own.body.id,start:0,end:3,body:'A 的留言',clientId:'22222222-2222-3333-4444-555555555555',stamp:new Date(morning.getTime()-47*3600000).toISOString()},A);
+  // 再造一个只有自己写、对方既没写也没留言的日期，用于占位文案。
+  const quietStamp=new Date(morning.getTime()-240*3600000).toISOString();
+  const emptyPost=await call('/entries',{body:'B 早些天写的',clientId:'33333333-2222-3333-4444-555555555555',stamp:quietStamp},B);
+  assert.equal(emptyPost.status,201,'应能造出只有自己写的日期');
+  assert.equal((await call('/entries',undefined,B)).body.activity.find(v=>v.date===dayKey(quietStamp)),undefined,'该日期不应有对方写作或留言');
   console.log('OK: 内容顺序(草稿/日期/全文/导出/重试)、旧数据兼容、常驻按日对方数(查看不清除/不算自己)与对话分组');
   return {id,q,A,B,threads};
 }
@@ -176,13 +185,22 @@ async function verifyBrowser(ctx){
     latest:!!document.querySelector('#home .latest-entry'),replies:!!document.querySelector('#home .reply-area'),
     dates:document.querySelectorAll('#home .date-link').length,
     activity:[...document.querySelectorAll('#home .date-activity')].map(e=>e.textContent),
+    summaries:[...document.querySelectorAll('#home .date-summary')].map(s=>({
+      texts:[...s.querySelectorAll('.date-activity')].map(e=>e.textContent),
+      left:Math.round(s.querySelector('.date-activity').getBoundingClientRect().left)})),
     overflow:document.documentElement.scrollWidth-window.innerWidth}`);
   assert.equal(home.latest,false,'首页不得有最近日记卡片');
   assert.equal(home.replies,false,'首页不得有最近回复卡片');
   assert.ok(home.dates>0,'日期归档为唯一主入口');
-  assert.ok(home.activity.some(t=>/写 \d+ 条/.test(t)),'日期行应显示对方按日写作数: '+JSON.stringify(home.activity));
+  assert.ok(home.activity.some(t=>/写下 \d+ 篇/.test(t)),'日期行应显示对方按日写作数: '+JSON.stringify(home.activity));
   assert.ok(!home.activity.some(t=>/新写|新回复/.test(t)),'退化路径不得使用「新」字');
   assert.ok(!home.activity.some(t=>/ 0 条/.test(t)),'无内容不显示 0 项');
+  assert.ok(!home.activity.some(t=>!t.trim()),'不得渲染空的信息槽');
+  assert.ok(home.summaries.every(s=>s.texts[0]&&s.texts.length<=2),'每行右侧信息从第一格开始、最多两格');
+  assert.equal(new Set(home.summaries.map(s=>s.left)).size,1,'各日期行信息块最左端应对齐: '+JSON.stringify(home.summaries.map(s=>s.left)));
+  assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习留言 \d+ 条$/.test(s.texts[0])),'没有写下时由带名字的留言补第一格: '+JSON.stringify(home.summaries));
+  assert.ok(home.activity.every(t=>!/^留言/.test(t)),'留言文案必须带对方名字');
+  assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习什么都没留下$/.test(s.texts[0])),'两项都没有时显示对方什么都没留下: '+JSON.stringify(home.summaries));
   assert.equal(home.overflow,0,'首页 390px 无横向溢出');
 
   const date=await cdp.eval(`
@@ -192,12 +210,12 @@ async function verifyBrowser(ctx){
     const blocks=[...entry.querySelectorAll('.timeline-blocks>.content-block')].map(b=>b.querySelector('.entry-thumb')?'photo':b.querySelector('.entry-audio')?'voice':'text');
     const widths=[...entry.querySelectorAll('.entry-audio .voice-bubble')].map(b=>({w:Math.round(b.getBoundingClientRect().width),time:!!b.querySelector('.voice-duration'),play:!!b.querySelector('.voice-toggle')}));
     return {blocks,widths,bubbles:entry.querySelectorAll('.block-bubble').length,
-      all:!!entry.querySelector('.entry-all'),overflow:document.documentElement.scrollWidth-window.innerWidth};`);
-  assert.deepEqual(date.blocks,['text','voice','text','photo','voice'],'日期页内容块严格按创作顺序');
-  assert.deepEqual(date.widths.map(v=>v.w),[148,176],'8 秒与 15 秒语音条按 120+4*(秒-1) 线性变化');
+      expand:!!entry.querySelector('.expand-copy'),overflow:document.documentElement.scrollWidth-window.innerWidth};`);
+  assert.deepEqual(date.blocks,['text','voice','photo'],'折叠态按前两块+照片节选，完整顺序由原文页与 API 契约保证');
+  assert.deepEqual(date.widths.map(v=>v.w),[148],'折叠态可见的 8 秒语音条按 120+4*(秒-1) 线性变化');
   assert.ok(date.widths.every(v=>v.time&&v.play),'宽度变化不得挤掉时长与播放按钮');
   assert.equal(date.overflow,0,'日期页 390px 无横向溢出');
-  assert.ok(date.all,'组合记录仍可回应');
+  assert.ok(date.expand,'组合记录提供读完整篇入口');
 
   // 语音条 3/10/30/90 秒：按内容区实际宽度适配，均不溢出。
   const voices=await cdp.eval(`
