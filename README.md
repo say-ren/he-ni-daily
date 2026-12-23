@@ -57,7 +57,7 @@
 | `cloud/link-accounts.sql` | 将已有 Auth 账户绑定 A/B |
 | `cloud/voice.sql`, `cloud/voice-entry.sql` | 语音回复、语音日记迁移 |
 | `cloud/voice-cleanup.sql`, `cloud/photo-notes.sql` | 语音孤儿清理权限、整张照片回应目标（增量迁移，尚未默认执行） |
-| `cloud/entry-segments.sql` | 日记内容片段：`entries.segments`、片段校验、写入/删除权限（应最后执行、可回退；未在 Supabase 执行前云端自动降级为单段语音） |
+| `cloud/entry-segments.sql` | 日记内容片段：`entries.segments`、片段校验、写入/删除权限（应最后执行、可回退；2026-12-23 已在 Supabase 执行，未执行前云端自动降级为单段语音） |
 | `cloud/entry-segments-rollback.sql` | 片段迁移的完整回退脚本，可直接复制执行；含回退前会阻止回退的空正文记录检查与完整函数恢复 |
 | `.github/workflows/pages.yml` | GitHub Pages 自动发布 |
 | `.private/` | 本地数据库、测试文件、账户资料；被 Git 忽略，严禁上传 |

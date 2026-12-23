@@ -50,15 +50,17 @@ class CDP{
   assert.equal(logged.viewport,390,'应为手机宽度');
   assert.ok(logged.bodyOverflow<=1,'手机宽度下不应出现横向溢出: '+logged.bodyOverflow);
 
-  const home=await cdp.eval(`return {dates:document.querySelectorAll('#home [data-action^="date:"]').length,latest:!!document.querySelector('#home .latest-entry')}`);
+  const home=await cdp.eval(`return {dates:document.querySelectorAll('#home [data-action^="date:"]').length,latest:!!document.querySelector('#home .latest-entry'),replies:!!document.querySelector('#home .reply-area')}`);
   assert.ok(home.dates>0,'首页应有日期归档入口');
+  assert.equal(home.latest,false,'首页不应再有最近日记卡片');
+  assert.equal(home.replies,false,'首页不应再有最近回复卡片');
 
   // 首页 → 日期
   const toDate=await cdp.eval(`
     document.querySelector('#home [data-action^="date:"]').click();
     for(let i=0;i<60&&!document.querySelector('#datePage');i++)await new Promise(r=>setTimeout(r,100));
     const panel=document.querySelector('#datePage');
-    return {visible:!!panel&&!panel.hidden,entries:document.querySelectorAll('#datePage .entry,#datePage .quick-entry,#datePage .voice-entry').length,overflow:document.documentElement.scrollWidth-window.innerWidth};
+    return {visible:!!panel&&!panel.hidden,entries:document.querySelectorAll('#datePage .timeline-entry').length,overflow:document.documentElement.scrollWidth-window.innerWidth};
   `);
   assert.equal(toDate.visible,true,'日期页应显示');
   assert.ok(toDate.entries>0,'日期页应有内容');

@@ -65,6 +65,46 @@ const dayBounds=stamp=>{const d=new Date(stamp),start=new Date(d.getFullYear(),d
 const boundsQuery=stamp=>{const [from,to]=dayBounds(stamp);return '?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to)};
 const replyDrafts=new Map();
 function hasDraft(){return window.diaryDrafts.exists(draftKey())||window.diaryDrafts.exists('voice-entry-'+me)}
+const dateKeyOf=stamp=>{const d=new Date(stamp);return Number.isNaN(d.getTime())?null:d.toLocaleDateString('sv-SE')};
+const unicodeLength=text=>Array.from(String(text??'').replace(/[\r\n]/g,'')).length;
+// 唯一的内容顺序来源：segments 数组（编辑页创作顺序）。文字只按媒体位置切片，换行不拆块。
+function contentBlocks(row){
+  if(Array.isArray(row.blocks)&&row.blocks.length)return row.blocks.map(b=>
+    b.kind==='text'?{type:'text',value:b.preview,long:!!b.truncated,start:b.start,end:b.end}:
+    b.kind==='photo'?{type:'photo'}:{type:'voice',index:Number(b.index)||0,seconds:b.audio_seconds});
+  const body=String(row.body??row.preview??''),clamp=p=>Math.max(0,Math.min(body.length,Number(p)||0));
+  let parts=Array.isArray(row.segments)&&row.segments.length?row.segments:[];
+  if(!parts.length){
+    if(row.photo)parts.push({kind:'photo',position:clamp(row.photo_at??body.length)});
+    if(row.audio_seconds||row.voice_segments?.length)parts.push({kind:'voice',position:body.length,index:0,audio_seconds:row.audio_seconds});
+    parts.sort((a,b)=>(Number(a.position)||0)-(Number(b.position)||0));
+  }
+  const blocks=[];let cursor=0;
+  const text=value=>{if(value&&value.trim())blocks.push({type:'text',value,start:cursor,end:cursor+value.length})};
+  for(const s of parts){
+    const pos=clamp(s?.position);
+    if(pos>cursor){text(body.slice(cursor,pos));cursor=pos}
+    if(s?.kind==='photo')blocks.push({type:'photo'});
+    else if(s?.kind==='voice')blocks.push({type:'voice',index:Number(s.index)||0,seconds:s.audio_seconds});
+  }
+  if(cursor<body.length)text(body.slice(cursor));
+  return blocks;
+}
+// 把一处批注目标映射到它对应的内容块，气泡紧贴该块，不与进入原文的热区重叠。
+function threadBlocks(row,blocks){
+  const voiceAt=blocks.findIndex(b=>b.type==='voice'),photoAt=blocks.findIndex(b=>b.type==='photo');
+  const whole=row.body!==undefined?String(row.body).length:Math.max(0,...blocks.filter(b=>b.type==='text').map(b=>b.end||0));
+  return (row.threads||[]).map(t=>{
+    const voiceOnly=t.target==='text'&&t.start===0&&t.end===0;
+    const wholeEntry=t.target==='text'&&t.start===0&&(t.end===whole||t.end===0&&voiceAt<0);
+    let at=-1;
+    if(t.target==='photo')at=photoAt;
+    else if(voiceOnly)at=voiceAt>=0?voiceAt:-1;
+    else if(t.target==='text'&&!wholeEntry)at=blocks.findIndex(b=>b.type==='text'&&t.start<b.end&&t.end>b.start);
+    return {...t,at,voiceOnly,wholeEntry};
+  });
+}
+const threadAction=(id,t)=>'dayBubble:'+id+':'+(t.target==='photo'?'photo':t.start+':'+t.end);
 function shortDate(stamp){
   const today=new Date(),yesterday=new Date();yesterday.setDate(today.getDate()-1);
   const label=day(stamp);if(label===day(today))return '今天';if(label===day(yesterday))return '昨天';
@@ -99,18 +139,21 @@ async function home(background=false){
   const visibleMonthsList=[...months].slice(0,visibleMonths);
   const visible=dateItems.filter(v=>visibleMonthsList.includes(monthOf(v.stamp)));
   let month='';
+  // 日期行常驻显示对方按日写下的日记数/回复数；不随查看消失，也不使用红点暗示永久未读。
+  const activity=new Map((feed.activity||[]).map(v=>[v.date,v]));
+  const other=nameOf(me==='A'?'B':'A');
   const days=visible.map(({label,items,stamp})=>{
     const ym=monthOf(stamp);
     const title=ym===month?'':'<h3 class="month">'+ym+'</h3>';month=ym;
     const weekday=stamp.toLocaleDateString('zh-CN',{weekday:'long'});
-    return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span>'+weekday+'</span><span>'+ (relationshipDay(stamp)>0?'第 '+relationshipDay(stamp)+' 天':'')+'</span><small>'+items.length+' 条</small><i aria-hidden="true">›</i></button>'
+    const act=activity.get(dateKeyOf(stamp)),hints=[];
+    if(act?.entries)hints.push(other+'写 '+act.entries+' 条');
+    if(act?.notes)hints.push('回复 '+act.notes+' 条');
+    return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span class="date-main">'+weekday+(relationshipDay(stamp)>0?' · 第 '+relationshipDay(stamp)+' 天':'')+'</span><small>'+items.length+' 条</small><i aria-hidden="true">›</i>'+
+      (hints.length?'<span class="date-activity">'+esc(hints.join(' · '))+'</span>':'')+'</button>'
   }).join('');
   const more=dateItems.length>visible.length?'<button class="date-more" data-action="moreDates">加载更早的日期</button>':'';
-  const partner=feed.latest;
-  const latest=partner?'<button class="latest-entry" data-action="read:'+partner.id+'"><span class="latest-head"><b>'+nameOf(partner.author)+'最近写的'+'</b><small>'+shortDate(partner.stamp)+' · '+clock(partner.stamp)+'</small></span><span class="excerpt">'+esc(partner.preview||('语音 · '+partner.audio_seconds+'秒'))+'</span></button>':'';
-  const recentRows=feed.recent.map(r=>'<button class="reply-line" data-action="recent:'+r.entry+':'+(r.target==='photo'?'photo':r.start+':'+r.end)+'"><span class="reply-body">'+nameOf(me==='A'?'B':'A')+'：'+esc(r.body||('语音 · '+r.audio_seconds+'秒'))+'</span><span class="reply-source">'+(r.target==='photo'?'照片 · 回应':'原句 · '+esc(r.quote))+'</span></button>');
-  const recent=recentRows.length?'<div class="reply-area"><div class="reply-head"><b>最近回复</b>'+(recentRows.length>1?'<button data-action="moreReplies" aria-expanded="false">更多 ›</button>':'')+'</div>'+recentRows[0]+'<div id="moreReplies" hidden>'+recentRows.slice(1).join('')+'</div></div>':'';
-  page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+latest+recent+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+more+'</div>');
+  page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div><div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+more+'</div>');
   const sc=$('home').querySelector('.scroll');
   sc.scrollTop=top;
 }
@@ -120,22 +163,25 @@ async function openDate(id){
   const selected=archive.find(v=>v.id===id);if(!selected)return;
   const data=await api('/date/'+id+boundsQuery(selected.stamp));
   if(version!==requestVersion)return;
-  const label=day(selected.stamp);
-  const items=data.entries;
+  const label=day(selected.stamp),items=data.entries;
   dayCache.set(id,items);
-  const count=text=>Array.from(text.replace(/[\r\n]/g,'')).length;
-  if(version!==requestVersion)return;
   const entries=items.map(v=>{
-    // 当天列表只用摘要；进入全文或快速回应时再取完整正文。照片只显示小型裁切缩略图。
-    const quick=!(v.preview_truncated===true||v.preview_truncated===1)&&count(v.preview)<=100;
-    const first=v.photo_at===0;
-    const thumb=image=>v.photo?(image?'<button class="entry-thumb" data-action="dayRead:'+v.id+'" aria-label="查看照片与全文"><img src="'+esc(v.photo)+'" alt="照片" loading="lazy"></button>':'<img class="entry-thumb" src="'+esc(v.photo)+'" alt="照片" loading="lazy">'):'';
-    const response='<button class="quick-reply" data-action="quickReply:'+v.id+'" aria-label="回应这条内容，'+(v.reply_count||0)+' 条回复">'+(v.reply_count?'<span>'+v.reply_count+'</span>':'')+'</button>';
-    const voices=v.voice_segments?.length?v.voice_segments:v.audio_seconds?[{index:0,position:0,audio_seconds:v.audio_seconds}]:[];
-    if(voices.length)return '<div class="voice-entry '+(quick?'':'long')+'"><button class="voice-entry-author" data-action="dayRead:'+v.id+'" aria-label="查看'+nameOf(v.author)+' '+clock(v.stamp)+'的内容"><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></button><div class="voice-entry-content">'+(first?thumb(true):'')+(v.preview?'<button class="voice-entry-text" data-action="dayRead:'+v.id+'"><span class="'+(quick?'short':'excerpt')+'">'+esc(v.preview)+'</span></button>':'')+(first?'':thumb(true))+voices.map(s=>'<div class="entry-audio" data-entry="'+v.id+'" data-index="'+s.index+'"></div>').join('')+'</div>'+(quick?response:'')+'</div>';
-    const copy=(first?thumb(false):'')+'<span class="'+(quick?'short':'excerpt')+'">'+esc(v.preview)+'</span>'+(first?'':thumb(false));
-    const row='<button class="entry" data-action="dayRead:'+v.id+'"><span><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></span><span class="feed-copy">'+copy+'</span></button>';
-    return quick?'<div class="quick-entry">'+row+'<button class="quick-reply" data-action="quickReply:'+v.id+'" aria-label="回应这条内容，'+(v.reply_count||0)+' 条回复" title="回应这条内容">'+(v.reply_count?'<span>'+v.reply_count+'</span>':'')+'</button></div>':row
+    // 日期时间线与原文共用同一套有序内容块：文字、照片、语音不再按类型分组重排。
+    const blocks=contentBlocks(v),threads=threadBlocks(v,blocks);
+    const bubble=t=>'<button class="block-bubble" data-action="'+threadAction(v.id,t)+'" aria-label="查看这处的 '+t.count+' 条消息"><span>'+t.count+'</span></button>';
+    const bubblesAt=at=>threads.filter(t=>t.at===at).map(bubble).join('');
+    const body=blocks.map((b,at)=>{
+      if(b.type==='text'){
+        const long=b.long===true||unicodeLength(b.value)>100;
+        return '<div class="content-block text-block"><button class="block-copy '+(long?'excerpt':'short')+'" data-action="dayRead:'+v.id+'">'+esc(b.value)+'</button>'+
+          (long?'<button class="expand-copy" data-action="expandCopy" aria-expanded="false">展开</button>':'')+bubblesAt(at)+'</div>';
+      }
+      if(b.type==='photo')return '<div class="content-block photo-block-list">'+(v.photo?'<button class="entry-thumb" data-action="dayRead:'+v.id+'" aria-label="查看照片与全文"><img src="'+esc(v.photo)+'" alt="照片" loading="lazy"></button>':'')+bubblesAt(at)+'</div>';
+      return '<div class="content-block voice-block"><div class="entry-audio" data-entry="'+v.id+'" data-index="'+b.index+'"></div>'+bubblesAt(at)+'</div>';
+    }).join('');
+    const tail=threads.filter(t=>t.at<0||t.wholeEntry).map(bubble).join('')+
+      '<button class="entry-all" data-action="dayThreads:'+v.id+'" aria-label="查看这条的全部对话，'+(v.reply_count||0)+' 条回复">全部对话'+(v.reply_count?' · '+v.reply_count:'')+'</button>';
+    return '<div class="timeline-entry" data-entry="'+v.id+'"><div class="timeline-meta"><span class="time">'+clock(v.stamp)+'</span><small>'+nameOf(v.author)+'</small></div><div class="timeline-blocks">'+body+'</div><div class="timeline-tail">'+tail+'</div></div>';
   }).join('');
   page('datePage',header(button('‹ 日期','home'),label)+'<div class="scroll day-entries">'+entries+'</div>');
   for(const box of $('datePage').querySelectorAll('.entry-audio')){
@@ -330,13 +376,12 @@ function storeReply(key,value){
 }
 const readingPanel='reader';
 const replyKey=()=>photoThread?[me,record.id,'photo'].join(':'):[me,record.id,...offsets].join(':');
-let recentOrigin=false,dayThread=false,photoThread=false;
+let dayThread=false,photoThread=false;
 async function read(id){
   const version=++requestVersion;
   const entryRow=archive.find(v=>v.id===id);
   const data=await api('/entries/'+id+(entryRow?boundsQuery(entryRow.stamp):''));if(version!==requestVersion)return;
   record=data.entry;notes=data.notes;
-  recentOrigin=false;
   const content='<article><div id="text"></div><div id="entryAudio"></div><button id="quoteAction" data-action="selection" hidden>＋ 批注</button>'+data.additions.map(v=>'<hr><small>补记 · '+day(v.stamp)+'</small><p>'+esc(v.body)+'</p>').join('')+(me===record.author?button('＋ 补记','add'):'')+'</article>';
   const pageInfo=data.paging||{};
   const siblings=readerParent==='datePage'?(pageInfo.day||[]):[
@@ -351,12 +396,17 @@ async function read(id){
   updateMarks();
   return true;
 }
-function updateMarks(){
+function noteGroups(){
   const groups=new Map();
-  for(const n of notes){const k=n.start+':'+n.end;const g=groups.get(k)||{a:n.start,b:n.end,count:0};g.count++;groups.set(k,g)}
+  for(const n of notes){const target=n.target||'text',k=[target,n.start,n.end,n.photo_at??''].join(':');
+    const g=groups.get(k)||{a:n.start,b:n.end,target,count:0};g.count++;groups.set(k,g)}
+  return groups;
+}
+function updateMarks(){
+  const groups=noteGroups();
   $(readingPanel).querySelector('[data-action=list]').textContent='全部批注 · '+groups.size;
   $('text').innerHTML=[...record.body.matchAll(/[^\n]+/g)].map(m=>{
-    const a=m.index,b=a+m[0].length,active=[...groups.values()].filter(g=>g.a<b&&g.b>a);
+    const a=m.index,b=a+m[0].length,active=[...groups.values()].filter(g=>g.target==='text'&&g.a<b&&g.b>a);
     const cuts=[...new Set([a,b,...active.flatMap(g=>[Math.max(a,g.a),Math.min(b,g.b)])])].sort((x,y)=>x-y);
     let html='';
     for(let i=1;i<cuts.length;i++){
@@ -368,23 +418,31 @@ function updateMarks(){
   }).join('');
   // 文字/照片/语音按片段数组的创作顺序插入；data-offset 仍在原 span 上，批注选区不受影响。
   const paras=[...$('text').children];
-  for(const s of Array.isArray(record.segments)?record.segments:[]){
+  // 倒序插到同一锚点前，保证同 position 的多个片段仍按 segments 数组（创作顺序）排列。
+  const media=Array.isArray(record.segments)?record.segments.slice().reverse():[];
+  for(const s of media){
     const pos=Number(s?.position)||0;
     const next=paras.find(p=>Number(p.firstElementChild?.dataset?.offset??Infinity)>=pos);
+    let block;
     if(s.kind==='photo'){
       if(!record.photo)continue;
       const photo=document.createElement('button');photo.className='inline-photo';photo.setAttribute('aria-label','查看大图');const img=new Image();img.src=record.photo;img.alt='记录照片';photo.append(img);
       photo.onclick=()=>{const dialog=document.createElement('dialog');dialog.className='lightbox';dialog.innerHTML='<button autofocus>关闭</button>';dialog.append(img.cloneNode());document.body.append(dialog);dialog.onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();dialog.showModal()};
-      const block=document.createElement('div');block.className='photo-block';block.append(photo);
+      block=document.createElement('div');block.className='photo-block';block.append(photo);
       if(photoNotesReady){const reply=document.createElement('button');reply.className='photo-reply';reply.dataset.action='photoReply';reply.textContent='回应这张照片';block.append(reply)}
-      $('text').insertBefore(block,next||null);
     }else if(s.kind==='voice'){
-      const box=document.createElement('div');box.className='segment-audio';box.dataset.position=String(pos);
+      block=document.createElement('div');block.className='segment-audio';block.dataset.position=String(pos);
       const load=s.audio?null:async()=>(await api('/entry-voice/'+record.id+'/'+s.index)).audio;
-      box.append(window.voicePlayer.create({src:s.audio||undefined,seconds:s.audio_seconds,
+      block.append(window.voicePlayer.create({src:s.audio||undefined,seconds:s.audio_seconds,
         label:nameOf(record.author)+'的第 '+(Number(s.index)+1)+' 段语音',...(load?{load}:{})}));
-      $('text').insertBefore(box,next||null);
-    }
+    }else continue;
+    // 有对话的媒体块旁显示该处的气泡与数量，不与播放/看大图热区重叠。
+    const target=s.kind==='photo'?'photo':'voice';
+    const group=[...groups.values()].find(g=>target==='photo'?g.target==='photo':g.target==='text'&&g.a===0&&g.b===0);
+    if(group){const bubble=document.createElement('button');bubble.className='bubble';
+      bubble.dataset.action=s.kind==='photo'?'photoReply':'voiceReply';
+      bubble.setAttribute('aria-label','查看这处的 '+group.count+' 条消息');bubble.textContent=group.count;block.append(bubble)}
+    $('text').insertBefore(block,next||null);
   }
 }
 function selectedQuote(){
@@ -416,12 +474,20 @@ function list(){const groups=new Map();for(const n of notes){const key=n.target=
   const rows=[...groups.values()].sort((a,b)=>(a[0].target==='photo')!==(b[0].target==='photo')?(a[0].target==='photo'?1:-1):a[0].start-b[0].start).map(g=>{const n=g.at(-1),photo=n.target==='photo';return '<button class="row" data-action="'+(photo?'photoThread':'thread:'+n.start+':'+n.end)+'"><strong>'+esc(photo?'照片':record.body.slice(n.start,n.end)||'这条语音')+'</strong><small>'+g.length+' 条消息 · '+nameOf(n.author)+'：'+esc(n.body||('语音 · '+n.audio_seconds+'秒'))+'</small></button>'}).join('');
   page('list',header(button('‹ 阅读','reader'),'全部批注')+'<div class="scroll">'+(rows||'<p class="empty">还没有批注</p>')+'</div>');
 }
-function thread(a,b,listOrigin,inDay=false,photo=false){
+let sheetUnderlay='reader';
+function thread(a,b,listOrigin,inDay=false,photo=false,underlayId){
   dayThread=inDay;photoThread=photo;offsets=[a,b];fromList=listOrigin;
+  sheetUnderlay=underlayId||(inDay?'datePage':'reader');
+  // 对话面板只聚焦一个目标：照片显示缩略图、语音显示对应语音条与准确时长、整篇显示简短上下文。
+  const voicePart=(record.segments||[]).find(s=>s.kind==='voice');
+  const voiceQuote=!photo&&a===0&&b===0&&!!voicePart,
+        wholeQuote=!photo&&!inDay&&a===0&&b===record.body.length;
   const quote=photo?'<div class="quote photo-quote"><img src="'+esc(record.photo)+'" alt="照片"><span>'+day(record.stamp)+' '+clock(record.stamp)+' · '+nameOf(record.author)+'</span></div>'
-    :'<div class="quote">'+esc(record.body.slice(a,b)||('语音 · '+((record.segments||[]).find(s=>s.kind==='voice')?.audio_seconds||record.audio_seconds||0)+'秒'))+'</div>';
-  page('thread',header(button('收起','backThread'),photo?'这张照片的对话':inDay?'这条的回应':'这句的对话',(inDay?button('看全文','quickRead'):button(recentOrigin?'查看原句':'回到阅读','reader')))+quote+'<div class="scroll" id="msgs"></div><div id="voiceComposer"></div><div id="replyStatus" class="save-feedback" role="status" hidden></div><footer><textarea id="reply" rows="1" placeholder="写回复…" maxlength="4000" aria-label="回复"></textarea>'+button('发送','send',true)+'</footer>');
-  const sheet=$('thread'),underlay=$(inDay?'datePage':'reader');underlay.hidden=false;underlay.inert=true;
+    :voiceQuote?'<div class="quote voice-quote"><div id="quoteVoice"></div><span>'+day(record.stamp)+' '+clock(record.stamp)+' · '+nameOf(record.author)+'</span></div>'
+    :wholeQuote?'<div class="quote whole-quote"><b>回应这篇日记</b><span>'+esc(record.body.slice(0,60))+(record.body.length>60?'…':'')+'</span></div>'
+    :'<div class="quote">'+esc(record.body.slice(a,b)||('语音 · '+(voicePart?.audio_seconds||record.audio_seconds||0)+' 秒'))+'</div>';
+  page('thread',header(button('收起','backThread'),photo?'这张照片的对话':voiceQuote?'这段语音的对话':wholeQuote?'回应这篇日记':inDay?'这条的回应':'这句的对话',(sheetUnderlay==='datePage'?button('看全文','quickRead'):button('回到阅读','reader')))+quote+'<div class="scroll" id="msgs"></div><div id="voiceComposer"></div><div id="replyStatus" class="save-feedback" role="status" hidden></div><footer><textarea id="reply" rows="1" placeholder="写回复…" maxlength="4000" aria-label="回复"></textarea>'+button('发送','send',true)+'</footer>');
+  const sheet=$('thread'),underlay=$(sheetUnderlay);underlay.hidden=false;underlay.inert=true;
   sheet.setAttribute('role','dialog');sheet.setAttribute('aria-label','这句的对话');sheet.setAttribute('aria-modal','true');
   const shade=document.createElement('button');shade.className='sheet-shade';shade.dataset.action='backThread';shade.setAttribute('aria-label','收起对话');shade.tabIndex=-1; sheet.prepend(shade);
   sheet.querySelector('header button').focus({preventScroll:true});
@@ -431,6 +497,8 @@ function thread(a,b,listOrigin,inDay=false,photo=false){
   input.onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(!send.disabled)send.click()}};
   if(voiceEnabled)window.diaryVoice.mount(draftReplyKey,$('voiceComposer'),()=>{storeReply(draftReplyKey,{body:input.value});adjust()},adjust);
   else window.diaryVoice.leave();
+  if(voiceQuote)$('quoteVoice').append(window.voicePlayer.create({src:voicePart.audio||undefined,seconds:voicePart.audio_seconds,
+    label:nameOf(record.author)+'的语音',...(voicePart.audio?{}:{load:async()=>(await api('/entry-voice/'+record.id+'/'+voicePart.index)).audio})}));
   adjust();messages()
 }
 function refreshReplyCounts(){
@@ -438,6 +506,8 @@ function refreshReplyCounts(){
   for(const list of dayCache.values()){const row=list.find(v=>v.id===record.id);if(row)row.reply_count=count}
   const bubble=document.querySelector('[data-action="quickReply:'+record.id+'"]');
   if(bubble){bubble.innerHTML=count?'<span>'+count+'</span>':'';bubble.setAttribute('aria-label','回应这条内容，'+count+' 条回复')}
+  const all=document.querySelector('.timeline-entry[data-entry="'+record.id+'"] .entry-all');
+  if(all){all.textContent='全部对话'+(count?' · '+count:'');all.setAttribute('aria-label','查看这条的全部对话，'+count+' 条回复')}
 }
 function messages(){
   const [a,b]=offsets,conversation=(dayThread?notes:photoThread?notes.filter(n=>n.target==='photo'):notes.filter(n=>(n.target||'text')==='text'&&n.start===a&&n.end===b)).slice().sort((x,y)=>Date.parse(x.stamp)-Date.parse(y.stamp)||x.id-y.id);
@@ -567,10 +637,16 @@ async function exportPdf(){
   }catch(error){progress('导出失败，可重试。');throw error}
   finally{exportingPdf=false}
 }
-async function act(action){
+async function act(action,source){
   const [key,x,y,z]=action.split(':');
   switch(key){
-    case 'moreReplies':{const box=$('moreReplies'),toggle=$('home').querySelector('[data-action=moreReplies]');box.hidden=!box.hidden;toggle.textContent=box.hidden?'更多 ›':'收起';toggle.setAttribute('aria-expanded',String(!box.hidden));return}
+    case 'expandCopy':{
+      // 只切换同一文字块的样式与按钮文案，不重建 DOM，滚动位置保持不变。
+      const block=source?.closest('.text-block'),copy=block?.querySelector('.block-copy');if(!copy)return;
+      const expanded=source.getAttribute('aria-expanded')==='true';
+      copy.classList.toggle('excerpt',expanded);copy.classList.toggle('short',!expanded);
+      source.setAttribute('aria-expanded',String(!expanded));source.textContent=expanded?'展开':'收起';return;
+    }
     case 'moreDates':visibleMonths+=3;return home();
     case 'settings':return settings();
     case 'home':return home();
@@ -584,25 +660,41 @@ async function act(action){
     case 'compose':if($('compose')&&!$('compose').hidden)return;return compose();
     case 'publish':return saveAction('compose','composeFeedback',progress=>activeCompose.publish(progress));
     case 'date':return openDate(Number(x));
-    case 'quickReply':{
+    case 'dayBubble':{
+      // 日期页的气泡只打开它对应的那一处对话，底层日期页保持不动（收起后回到原滚动位置）。
       const version=++requestVersion,data=await api('/entries/'+Number(x));
       if(version!==requestVersion||$('datePage').hidden)return;
-      record=data.entry;notes=data.notes;recentOrigin=false;readerParent='datePage';
-      return thread(0,record.body.length,false,true)
+      record=data.entry;notes=data.notes;readerParent='datePage';
+      const photo=y==='photo';
+      return thread(photo?0:Number(y),photo?0:Number(z),false,photo?false:false,photo,'datePage');
     }
-    case 'quickRead':return read(record.id);
+    case 'dayThreads':{
+      const version=++requestVersion,data=await api('/entries/'+Number(x));
+      if(version!==requestVersion||$('datePage').hidden)return;
+      record=data.entry;notes=data.notes;readerParent='datePage';
+      return thread(0,record.body.length,false,true,false,'datePage');
+    }
+    case 'quickRead':{
+      const [a,b]=offsets,wasPhoto=photoThread,ok=await read(record.id);
+      if(ok)requestAnimationFrame(()=>{
+        const target=wasPhoto?document.querySelector('#reader .inline-photo')
+          :a===0&&b===0?document.querySelector('#reader .segment-audio')
+          :document.querySelector('#reader [data-action="bubble:'+a+':'+b+'"]')||document.querySelector('#reader #text [data-offset="'+a+'"]');
+        target?.scrollIntoView({block:'center'});
+      });
+      return ok;
+    }
     case 'dayRead':readerParent='datePage';return read(Number(x));
     case 'readerBack':return readerParent==='datePage'?show('datePage'):home();
     case 'adjacent':return read(Number(x));
     case 'read':readerParent='home';return read(Number(x));
-    case 'recent':readerParent='home';if(await read(Number(x))){recentOrigin=true;if(y==='photo')thread(0,0,false,false,true);else thread(Number(y),Number(z),false)}return;
     case 'bubble':return thread(Number(x),Number(y),false);
     case 'entryReply':return thread(0,record.body.length,false);
+    case 'voiceReply':return thread(0,0,false);
     case 'photoReply':return thread(0,0,false,false,true);
     case 'reader':{
       const wasPhoto=photoThread;photoThread=false;show(readingPanel);
       if(wasPhoto)requestAnimationFrame(()=>document.querySelector('#reader .inline-photo')?.scrollIntoView({block:'center'}));
-      else if(recentOrigin){recentOrigin=false;document.querySelector('[data-action="bubble:'+offsets.join(':')+'"]').scrollIntoView({block:'center'})}
       return;
     }
     case 'selection':return selection();
@@ -610,7 +702,7 @@ async function act(action){
     case 'thread':return thread(Number(x),Number(y),true);
     case 'backThread':{
       const wasPhoto=photoThread;if(wasPhoto)photoThread=false;
-      const result=dayThread?show('datePage'):recentOrigin?home():fromList?list():show(readingPanel);
+      const result=sheetUnderlay==='datePage'?show('datePage'):fromList?list():show(readingPanel);
       if(wasPhoto)requestAnimationFrame(()=>document.querySelector('#reader .inline-photo')?.scrollIntoView({block:'center'}));
       return result;
     }
@@ -635,7 +727,7 @@ async function act(action){
 }
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&$('thread')&&!$('thread').hidden){ev.preventDefault();act('backThread')}});
 app.addEventListener('pointerdown',ev=>{if(ev.target.closest('[data-action=selection]'))ev.preventDefault()});
-app.addEventListener('click',async ev=>{const b=ev.target.closest('[data-action]');if(!b)return;b.disabled=true;try{await act(b.dataset.action)}catch(err){notify(err.message)}finally{b.disabled=b.dataset.action==='send'&&(!$('reply')?.value.trim()&&!window.diaryVoice?.payload())}});
+app.addEventListener('click',async ev=>{const b=ev.target.closest('[data-action]');if(!b)return;b.disabled=true;try{await act(b.dataset.action,b)}catch(err){notify(err.message)}finally{b.disabled=b.dataset.action==='send'&&(!$('reply')?.value.trim()&&!window.diaryVoice?.payload())}});
 home().catch(err=>{if(!$('login'))notify(err.message)});
 
 
