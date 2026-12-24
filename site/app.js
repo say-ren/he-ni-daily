@@ -116,17 +116,6 @@ function relationshipDay(stamp){
   const date=Date.UTC(stamp.getFullYear(),stamp.getMonth(),stamp.getDate());
   return 1+Math.round((date-relationshipStart)/86400000);
 }
-// 日期行右侧信息等宽：按列表里最长的一行统一宽度，使各行左端对齐并尽量排在同一行。
-// 屏幕确实放不下时才在项间断行，不截断内容。
-function fitDateSummaries(){
-  const root=$('home');if(!root||root.hidden)return;
-  const rows=[...root.querySelectorAll('.date-summary')];if(!rows.length)return;
-  root.style.removeProperty('--date-sum-w');
-  let need=0;
-  rows.forEach(s=>{const e=s.querySelector('.date-activity');if(!e)return;e.style.whiteSpace='nowrap';need=Math.max(need,e.scrollWidth);e.style.whiteSpace=''});
-  const width=Math.max(need+1,rows[0].clientWidth);
-  root.style.setProperty('--date-sum-w',width+'px');
-}
 async function home(background=false){
   if(!background&&activeCompose&&!activeCompose.panel.hidden)await activeCompose.persist().catch(()=>{});
   const version=background?requestVersion:++requestVersion,feed=await api('/entries');if(version!==requestVersion)return;
@@ -158,20 +147,18 @@ async function home(background=false){
     const title=ym===month?'':'<h3 class="month">'+ym+'</h3>';month=ym;
     const weekday=stamp.toLocaleDateString('zh-CN',{weekday:'long'});
     const act=activity.get(dateKeyOf(stamp));
-    // 右侧信息：人名只出现一次，两项合并为一行；各行等宽左对齐（宽度见 fitDateSummaries）。
-    // 每项是不可拆的整体，屏幕确实放不下时才在项间断行，任何字体缩放下都不截断内容。
+    // 右侧信息按可用宽度排版；宽度不足时在两项之间自然换行。
     const parts=[];
-    if(act?.entries)parts.push('写下 '+act.entries+' 篇');
-    if(act?.notes)parts.push('留言 '+act.notes+' 条');
+    if(act?.entries)parts.push(esc(other)+'写下 '+act.entries+' 篇');
+    if(act?.notes)parts.push((parts.length?'· ':esc(other))+'留言 '+act.notes+' 条');
     const body=parts.length
-      ?parts.map((p,i)=>'<span>'+(i===0?esc(other):'')+p+'</span>').join('<span class="act-sep"> · </span>')
-      :esc(other)+'什么都没留下';
+      ?parts.map(p=>'<span class="activity-part">'+p+'</span>').join('')
+      :'<span class="activity-part">'+esc(other)+'什么都没留下</span>';
     const summary='<small class="date-activity">'+body+'</small>';
     return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span class="date-main">'+weekday+'</span><span class="date-summary">'+summary+'</span><i aria-hidden="true">›</i></button>'
   }).join('');
   const more=dateItems.length>visible.length?'<button class="date-more" data-action="moreDates">加载更早的日期</button>':'';
   page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div><div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+more+'</div>');
-  fitDateSummaries();
   const sc=$('home').querySelector('.scroll');
   sc.scrollTop=top;
 }
@@ -783,7 +770,7 @@ function updateViewport(){
   document.documentElement.style.setProperty('--viewport-top',viewport.offsetTop+'px');
   app.classList.toggle('keyboard-open',typing&&fullViewport-viewport.height>120);
 }
-window.visualViewport?.addEventListener('resize',updateViewport);let dateFitFrame=0;addEventListener('resize',()=>{cancelAnimationFrame(dateFitFrame);dateFitFrame=requestAnimationFrame(fitDateSummaries)});
+window.visualViewport?.addEventListener('resize',updateViewport);
 window.visualViewport?.addEventListener('scroll',updateViewport);
 document.addEventListener('focusin',updateViewport);
 document.addEventListener('focusout',()=>setTimeout(updateViewport,0));

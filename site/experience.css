@@ -255,12 +255,12 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 @media(max-width:360px){.compose-blocks>.block-voice,.compose-blocks>.voice-recorder{padding:10px}.block-actions button{flex:1 1 auto}}
 
 /* 时间线：保留日记页的连续阅读感，用紧凑元信息与引用回复提高扫读效率。 */
-.date-link{grid-template-columns:40px minmax(min-content,1fr) minmax(0,max-content) 12px;align-items:center}
+.date-link{grid-template-columns:40px max-content minmax(0,1fr) 12px;align-items:center}
 .date-link strong{grid-column:1;grid-row:1}
-.date-link .date-main{grid-column:2;grid-row:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.date-link .date-summary{grid-column:3;grid-row:1;display:block;width:var(--date-sum-w,170px);text-align:left}
-.date-link .date-activity{display:block;font-size:12px;line-height:1.3;color:var(--accent);text-align:left;overflow-wrap:anywhere}
-.date-link .date-activity span:not(.act-sep){display:inline-block;max-width:100%;font-size:inherit}
+.date-link .date-main{grid-column:2;grid-row:1;white-space:nowrap}
+.date-link .date-summary{grid-column:3;grid-row:1;min-width:0;text-align:right}
+.date-link .date-activity{display:flex;justify-content:flex-end;align-items:baseline;flex-wrap:wrap;column-gap:6px;font-size:12px;line-height:1.45;color:var(--muted);text-align:right}
+.date-link .date-activity .activity-part{max-width:100%;font-size:inherit;color:inherit;white-space:normal;overflow-wrap:anywhere}
 .date-link>i{grid-column:4;grid-row:1}
 .archive-head{margin-top:20px}
 .day-entries{width:min(100%,760px);margin-inline:auto;padding-top:8px;padding-bottom:28px}
@@ -286,5 +286,5 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .photo-block>.bubble{display:flex;margin:8px auto 0}
 #thread .quote.voice-quote{align-items:stretch;white-space:normal}
 #thread .quote.voice-quote #quoteVoice{max-width:100%}
-@media(max-width:600px){.date-link{grid-template-columns:32px minmax(min-content,1fr) minmax(0,max-content) 8px;gap:8px}.date-link .date-summary{width:var(--date-sum-w,150px)}.timeline-entry{padding:18px 0 22px}.timeline-blocks{gap:10px}}
-@media(max-width:360px){.date-link{grid-template-columns:30px minmax(min-content,1fr) minmax(0,max-content) 7px;gap:6px}.date-link .date-main{font-size:11px}.date-link .date-summary{width:var(--date-sum-w,140px)}.timeline-entry{padding:16px 0 20px}}
+@media(max-width:600px){.date-link{grid-template-columns:32px max-content minmax(0,1fr) 8px;gap:8px}.timeline-entry{padding:18px 0 22px}.timeline-blocks{gap:10px}}
+@media(max-width:360px){.date-link{grid-template-columns:30px max-content minmax(0,1fr) 7px;gap:6px}.date-link .date-main{font-size:11px}.timeline-entry{padding:16px 0 20px}}
