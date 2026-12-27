@@ -1,15 +1,12 @@
-// 验证首页按月展开、旧月份日期可打开、最近回复跳转原句与相邻翻页。
+// 验证首页按月展开、旧月份日期可打开、原文气泡定位与相邻翻页。
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process'),assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
 const root=path.resolve(__dirname,'..');
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'he-ni-paging-'));
 for(const f of ['server.cjs','seed.cjs','photo-samples.cjs'])fs.copyFileSync(path.join(root,f),path.join(tmp,f));
-fs.mkdirSync(path.join(tmp,'site'),{recursive:true});
-for(const f of fs.readdirSync(path.join(root,'site'))){
-  const src=path.join(root,'site',f),dst=path.join(tmp,'site',f);
-  if(fs.statSync(src).isDirectory()){fs.mkdirSync(dst,{recursive:true});for(const sub of fs.readdirSync(src))fs.copyFileSync(path.join(src,sub),path.join(dst,sub));}
-  else fs.copyFileSync(src,dst);
-}
+fs.cpSync(path.join(root,'site'),path.join(tmp,'site'),{recursive:true});
+fs.mkdirSync(path.join(tmp,'scripts'));fs.copyFileSync(path.join(root,'scripts/build.cjs'),path.join(tmp,'scripts/build.cjs'));
+cp.execFileSync(process.execPath,[path.join(tmp,'scripts/build.cjs')]);
 const port=4232,debugPort=require('./browser-helper.cjs').debugPort(),base='http://127.0.0.1:'+port;
 const edge='C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
@@ -72,13 +69,15 @@ class CDP{
     `);
     assert.ok(oldDate.count>0,'旧月份日期应能按需打开');
     const quote=await cdp.eval(`
-      document.querySelector('#datePage .block-bubble')?.click();
+      document.querySelector('#datePage .entry-replies')?.click();
+      for(let i=0;i<80&&(!document.querySelector('#reader')||document.querySelector('#reader').hidden);i++)await new Promise(r=>setTimeout(r,100));
+      document.querySelector('#reader [data-action^="bubble:"]')?.click();
       for(let i=0;i<80&&!document.querySelector('#thread #msgs');i++)await new Promise(r=>setTimeout(r,100));
       return {quote:document.querySelector('#thread .quote')?.textContent||'',msg:document.querySelector('#thread .message-text')?.textContent||''};
     `);
-    assert.ok(quote.quote.length>0,'日期页气泡应定位到对应原句');
+    assert.ok(quote.quote.length>0,'日期页进入原文后应定位到对应原句');
     assert.equal(quote.msg,'这是旧日记上的原句回复','应打开对应批注对话');
-    console.log('OK: 首页按月展开('+initial.months+'→'+expanded.months+') / 日期活动提示 / 旧月份日期按需打开 / 气泡定位对话均正常');
+    console.log('OK: 首页按月展开('+initial.months+'→'+expanded.months+') / 日期活动提示 / 旧月份日期按需打开 / 原文气泡定位对话均正常');
   }finally{
     try{ws?.close()}catch{};try{require('./browser-helper.cjs').killTree(browser)}catch{};
     await Promise.all([browser?waitForExit(browser):Promise.resolve()]);

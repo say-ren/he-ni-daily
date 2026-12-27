@@ -17,6 +17,7 @@ async function verifyCloud(){
     if(target.includes('select=audio_path,audio_seconds&limit=0')||target.includes('select=target,photo_at&limit=0'))return jsonResponse(200,[]);
     if(target.includes('select=block_key&limit=0'))return jsonResponse(400,{code:'42703',message:'column notes.block_key does not exist'});
     if(target.includes('select=segments&limit=0'))return jsonResponse(400,{code:'42703',message:'column entries.segments does not exist'});
+    if(target.includes('select=seen_at&limit=0'))return jsonResponse(400,{code:'42703',message:'column notes.seen_at does not exist'});
     if(target.includes('/rest/v1/entries?')&&target.includes('select=id,stamp'))return jsonResponse(200,[{id:1,stamp}]);
     if(target.includes('/rest/v1/entries?')&&target.includes('author=eq.B'))return jsonResponse(200,[]);
     if(target.includes('/rest/v1/notes?')&&target.includes('entries(body,stamp,photo_at)'))return jsonResponse(200,[

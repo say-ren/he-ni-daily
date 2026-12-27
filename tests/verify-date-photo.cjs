@@ -104,7 +104,7 @@ async function verifyBrowser(){
       });
       return {dateTitle:document.querySelector('#datePage header')?.textContent,count:thumbs.length,
         width:first?.width,height:first?.height,objectFit:style?.objectFit,order,
-        replyLinks:[...document.querySelectorAll('#datePage .entry-replies')].every(el=>el.dataset.action.startsWith('dayLatestReply:')),
+        replyLinks:[...document.querySelectorAll('#datePage .entry-replies')].every(el=>el.dataset.action.startsWith('dayRead:')),
         audioPlayers:document.querySelectorAll('#datePage .entry-audio .voice-bubble').length,
         overflow:document.documentElement.scrollWidth-window.innerWidth};
     `);
@@ -112,7 +112,7 @@ async function verifyBrowser(){
     assert.ok(Math.abs(dayResult.width-72)<0.1&&Math.abs(dayResult.height-72)<0.1,'缩略图应为 72x72px: '+JSON.stringify(dayResult));
     assert.equal(dayResult.objectFit,'cover','缩略图应按容器裁切');
     assert.equal(dayResult.overflow,0,'日期页不得横向溢出');
-    assert.equal(dayResult.replyLinks,true,'有留言的日期行应直接跳到最近一处对话');
+    assert.equal(dayResult.replyLinks,true,'有留言的日期行应打开对应原文');
     assert.ok(dayResult.order.includes('thumb-first')&&dayResult.order.includes('text-first'),'应按 photo_at 保留照片前后位置: '+JSON.stringify(dayResult.order));
 
     // 点缩略图打开该条全文并展示大图。

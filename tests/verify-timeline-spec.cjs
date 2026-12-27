@@ -266,31 +266,34 @@ async function verifyBrowser(ctx){
     const feed=await(await fetch('/entries')).json();
     await openDate(feed.archive[0].id);
     for(let i=0;i<80&&![...document.querySelectorAll('#datePage .block-copy')].some(e=>e.textContent.startsWith('长'));i++)await new Promise(r=>setTimeout(r,100));
-    const copy=[...document.querySelectorAll('#datePage .block-copy.excerpt')][0];
-    const btn=copy?.closest('.text-block')?.querySelector('.expand-copy');
+    const copy=[...document.querySelectorAll('#datePage .block-copy.excerpt')].find(e=>e.textContent.startsWith('长'));
+    const btn=copy?.closest('.timeline-entry')?.querySelector('.expand-copy');
     const sc=document.querySelector('#datePage .scroll');sc.scrollTop=120;
     const before=sc.scrollTop,clamp=copy?getComputedStyle(copy).webkitLineClamp:null;
     btn?.click();
-    return {clamp,expanded:btn?.getAttribute('aria-expanded'),label:btn?.textContent,collapsed:copy?.classList.contains('excerpt'),
-      scroll:[before,sc.scrollTop],overflow:document.documentElement.scrollWidth-window.innerWidth};`);
+    for(let i=0;i<60&&(!document.querySelector('#reader')||document.querySelector('#reader').hidden);i++)await new Promise(r=>setTimeout(r,100));
+    const full=document.querySelector('#reader #text')?.textContent.includes('长'.repeat(160));
+    await act('readerBack');
+    return {clamp,label:btn?.textContent,full,scroll:[before,sc.scrollTop],overflow:document.documentElement.scrollWidth-window.innerWidth};`);
   assert.equal(foldUi.clamp,'2','长文字最多两行');
-  assert.equal(foldUi.expanded,'true','应有展开入口');
-  assert.equal(foldUi.label,'收起');assert.equal(foldUi.collapsed,false,'展开后不应再折叠');
-  assert.deepEqual(foldUi.scroll,[foldUi.scroll[0],foldUi.scroll[0]],'展开/折叠不改变滚动位置');
+  assert.equal(foldUi.label,'读完整篇 ›');assert.equal(foldUi.full,true,'应能进入完整原文');
+  assert.deepEqual(foldUi.scroll,[foldUi.scroll[0],foldUi.scroll[0]],'返回日期不改变滚动位置');
   assert.equal(foldUi.overflow,0,'长文字不造成横向溢出');
 
   // 气泡各自定位、多轮回复归属、收起回复返回原位置。
   const dialog=await cdp.eval(`
     const entry=[...document.querySelectorAll('#datePage .timeline-entry')].find(e=>e.textContent.includes('文字A'));
-    const bubbles=[...entry.querySelectorAll('.block-bubble')];
     const sc=document.querySelector('#datePage .scroll');sc.scrollTop=90;const before=sc.scrollTop;
     const own=[...document.querySelectorAll('#datePage .timeline-entry')].find(e=>e.textContent.includes('B 自己写的'));
     const empty=own?own.querySelectorAll('.block-bubble').length:null;
+    entry.querySelector('.timeline-meta').click();
+    for(let i=0;i<80&&document.querySelector('#reader').hidden;i++)await new Promise(r=>setTimeout(r,100));
+    const bubbles=[...document.querySelectorAll('#reader [data-action^="bubble:"],#reader [data-action="blockThread:photo:0"]')];
     bubbles[0]?.click();
     for(let i=0;i<80&&!document.querySelector('#thread #msgs');i++)await new Promise(r=>setTimeout(r,100));
     const opening={quote:document.querySelector('#thread .quote')?.textContent||'',msg:document.querySelector('#thread .message-text')?.textContent||''};
     document.querySelector('#thread [data-action=backThread]').click();
-    for(let i=0;i<60&&document.querySelector('#datePage').inert;i++)await new Promise(r=>setTimeout(r,100));
+    await act('readerBack');
     return {count:bubbles.length,opening,empty,scroll:[before,sc.scrollTop],
       overflow:document.documentElement.scrollWidth-window.innerWidth};`);
   assert.equal(dialog.count,2,'同篇多处气泡各自对应自己的目标');

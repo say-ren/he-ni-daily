@@ -37,7 +37,7 @@ vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'site','cloud.js'),'utf8'),sandbox);
 const appSrc=fs.readFileSync(path.join(root,'site','app.js'),'utf8');
 assert.ok(!appSrc.includes('const quick='),'100 字规则不得再决定是否可回应');
-assert.ok(appSrc.includes('expandCopy')&&appSrc.includes('entry-all'),'长文字应有展开入口且仍可回应');
+assert.ok(appSrc.includes('expand-copy')&&appSrc.includes('entry-replies')&&appSrc.includes('dayRead:'),'长文字应有展开入口并能进入原文留言');
 (async()=>{
   const feed=await sandbox.window.cloudApi('/entries');
   assert.ok(!calls.some(u=>u.includes('/rest/v1/entries?')&&u.includes('select=*')),'首页不得拉取全量正文');

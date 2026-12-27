@@ -14,8 +14,10 @@ async function verifyCloud(){
       const target=typeof input==='string'?input:input.url;calls.push(target);
       const response=(status,data)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
       if(target.includes('select=block_key&limit=0'))return migrated?response(200,[]):response(400,{code:'42703',message:'column does not exist'});
+      if(target.includes('select=seen_at&limit=0'))return migrated?response(200,[]):response(400,{code:'42703',message:'column does not exist'});
       if(target.includes('&limit=0'))return response(200,[]);
       if(target.includes('/rest/v1/members?'))return response(200,[{slot:'A'}]);
+      if(target.includes('/rest/v1/notes?')&&options.method==='PATCH')return response(200,{});
       if(target.includes('/rest/v1/entries?')&&target.includes('select=id,stamp'))return response(200,[{id:1,stamp:'2026-12-24T10:00:00.000Z'}]);
       if(target.includes('/rest/v1/notes?')&&target.includes('stamp=eq.'))return response(200,inserted);
       if(target.endsWith('/rest/v1/notes')&&options.method==='POST'){
@@ -27,10 +29,13 @@ async function verifyCloud(){
     const sandbox={window:{journalCloud:{url,key:'public',accounts:{}}},sessionStorage:{getItem:key=>key==='journal-auth-'+url?JSON.stringify(session):null,setItem(){},removeItem(){}},fetch:fetchMock,crypto,AbortSignal,URL,console};
     vm.createContext(sandbox);vm.runInContext(fs.readFileSync(path.join(root,'site/cloud.js'),'utf8'),sandbox);
     const feed=await sandbox.window.cloudApi('/entries');assert.equal(feed.blockNotesReady,migrated);
+    assert.equal(feed.unreadReady,migrated);
     if(migrated){
       const note={entry:1,start:0,end:0,target:'block',block_key:'voice:1',body:'第二段',clientId:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',stamp:'2026-12-24T10:01:00.000Z'};
       await sandbox.window.cloudApi('/notes',note);await sandbox.window.cloudApi('/notes',note);
       assert.equal(inserted.length,1);assert.equal(inserted[0].block_key,'voice:1');
+      await sandbox.window.cloudApi('/notes/seen',{ids:[21]});
+      assert.ok(calls.some(c=>c.includes('id=in.(21)')&&c.includes('author=neq.A')&&c.includes('seen_at=is.null')),'云端只标记对方未读留言');
     }else assert.ok(!calls.some(c=>c.includes('select=entry,start,end,target,photo_at,block_key')),'未迁移时不查询新列');
   }
 }
@@ -47,6 +52,10 @@ async function main(){
   const rollback=fs.readFileSync(path.join(root,'cloud/block-notes-rollback.sql'),'utf8');
   assert.match(rollback,/if exists\(select 1 from public\.notes where target='block'\)/);
   assert.match(rollback,/^commit;/m);
+  const unreadSql=fs.readFileSync(path.join(root,'cloud/note-unread.sql'),'utf8');
+  assert.match(unreadSql,/grant update\(seen_at\) on public\.notes to authenticated/);
+  assert.match(unreadSql,/author<>public\.my_slot\(\)/);
+  assert.match(unreadSql,/^commit;/m);
   server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
   await wait(async()=>{try{return (await fetch(base+'/')).ok}catch{return false}},'本地服务');
   const accounts=JSON.parse(fs.readFileSync(path.join(tmp,'.private/accounts.json'),'utf8'));
@@ -79,6 +88,9 @@ async function main(){
   assert.equal(incoming.status,201);
   const data=(await call('/entries/'+id)).body;
   assert.equal(data.notes.length,9);assert.equal(data.notes.filter(n=>n.block_key==='voice:0').length,1);assert.equal(data.notes.filter(n=>n.block_key==='voice:1').length,1);
+  assert.equal(data.notes.filter(n=>n.author==='A'&&!n.seen_at).length,4,'对方新留言应逐条未读');
+  assert.equal((await call('/notes/seen',{ids:[old.body.note.id]},a)).body.seen,0,'作者不能标记自己的留言');
+  assert.equal((await call('/date/'+id,undefined,b)).body.entries.find(v=>v.id===id).unread_count,4);
   assert.equal(data.notes.find(n=>n.body==='旧选区').target,'text');
   assert.ok((await call('/export')).body.notes.some(n=>n.block_key==='voice:1'),'备份应保留块标识');
   browser=cp.spawn(edge,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-extensions','--remote-debugging-port='+debugPort(),'--user-data-dir='+path.join(tmp,'edge'),'about:blank'],{stdio:'ignore'});
@@ -97,6 +109,8 @@ async function main(){
     const reader=document.querySelector('#reader'),scroll=reader.querySelector('.scroll');scroll.scrollTop=120;
     const order=[...reader.querySelectorAll('#text>p,#text>.segment-audio,#text>.photo-block')].map(el=>el.classList.contains('segment-audio')?'voice':el.classList.contains('photo-block')?'photo':'text');
     const marks=[...reader.querySelectorAll('.block-note-mark')].map(el=>el.dataset.action);
+    const photoUnread=reader.querySelector('[data-action="blockThread:photo:0"]').classList.contains('has-unread');
+    const ownVoiceUnread=reader.querySelector('[data-action="blockThread:voice:1"]').classList.contains('has-unread');
     const before=scroll.scrollTop;reader.querySelector('[data-action="blockThread:voice:1"]').click();
     for(let i=0;i<40&&document.querySelector('#thread').hidden;i++)await new Promise(r=>setTimeout(r,100));
     const shown=document.querySelector('#msgs').textContent;
@@ -105,11 +119,13 @@ async function main(){
     reader.querySelector('[data-action=legacyThread]').click();
     for(let i=0;i<40&&document.querySelector('#thread').hidden;i++)await new Promise(r=>setTimeout(r,100));
     const legacy={text:document.querySelector('#msgs').textContent,composer:!!document.querySelector('#thread #reply')};
+    for(let i=0;i<40&&reader.querySelector('[data-action=legacyThread]').classList.contains('has-unread');i++)await new Promise(r=>setTimeout(r,100));
     document.querySelector('#thread [data-action=backThread]').click();
-    return {order,marks,shown,before,after,legacy,whole:!!reader.querySelector('[data-action="bubble:0:8"]'),hasOverview:!!reader.querySelector('[data-action=list]'),overflow:document.documentElement.scrollWidth-innerWidth,
+    return {order,marks,photoUnread,ownVoiceUnread,shown,before,after,legacy,whole:!!reader.querySelector('[data-action="bubble:0:8"]'),hasOverview:!!reader.querySelector('[data-action=list]'),overflow:document.documentElement.scrollWidth-innerWidth,
       markHeight:reader.querySelector('.block-note-mark').getBoundingClientRect().height};`);
   assert.deepEqual(ui.order,['text','voice','photo','text','voice']);
   assert.deepEqual(ui.marks,keys.map(k=>'blockThread:'+k));
+  assert.equal(ui.photoUnread,true);assert.equal(ui.ownVoiceUnread,false,'自己写的留言不应标未读');
   assert.match(ui.shown,/第 4 处/);assert.doesNotMatch(ui.shown,/第 1 处|旧语音留言/);
   assert.match(ui.legacy.text,/旧语音留言/);assert.equal(ui.legacy.composer,true,'旧留言仍可接着写');
   assert.equal(ui.whole,true,'结束在换行处的旧留言仍可从原文进入');
@@ -117,24 +133,39 @@ async function main(){
   assert.equal(ui.after,ui.before,'收起后应回到原文位置');assert.ok(ui.overflow<=0,'手机不应横向溢出');assert.ok(ui.markHeight<=32,'留言标识应紧凑');
   const dateJump=await evaluate(`await act('date:${id}');
     const day=document.querySelector('#datePage'),scroll=day.querySelector('.scroll');scroll.scrollTop=80;const before=scroll.scrollTop;
-    await act('dayLatestReply:${id}');const opened=document.querySelector('#thread header b').textContent;
+    const beforeUnread=day.querySelector('.entry-replies .unread-badge')?.textContent;
+    day.querySelector('.entry-replies').click();
+    for(let i=0;i<40&&document.querySelector('#reader').hidden;i++)await new Promise(r=>setTimeout(r,100));
+    const readerOpen=!document.querySelector('#reader').hidden,threadClosed=document.querySelector('#thread').hidden;
+    const stillUnread=document.querySelector('#reader [data-action="blockThread:photo:0"]').classList.contains('has-unread');
+    document.querySelector('#reader [data-action="blockThread:photo:0"]').click();
+    for(let i=0;i<40&&document.querySelector('#thread').hidden;i++)await new Promise(r=>setTimeout(r,100));
     const reply=document.querySelector('#msgs').textContent,photo=!!document.querySelector('#thread .photo-quote img');
-    const composer=!!document.querySelector('#thread #reply');
+    for(let i=0;i<40&&document.querySelector('#reader [data-action="blockThread:photo:0"]').classList.contains('has-unread');i++)await new Promise(r=>setTimeout(r,100));
     document.querySelector('#thread [data-action=backThread]').click();
-    const backToReader=!document.querySelector('#reader').hidden;
+    const afterUnread=day.querySelector('.entry-replies .unread-badge')?.textContent;
     await act('readerBack');
-    return {opened,reply,photo,composer,backToReader,backToDate:!day.hidden,kept:scroll.scrollTop===before};`);
-  assert.equal(dateJump.opened,'留言');assert.match(dateJump.reply,/对方最新照片留言/);
-  assert.deepEqual({photo:dateJump.photo,composer:dateJump.composer,backToReader:dateJump.backToReader,backToDate:dateJump.backToDate,kept:dateJump.kept},
-    {photo:true,composer:true,backToReader:true,backToDate:true,kept:true},'日期页留言应直达可回复的对应内容，并返回原位');
+    return {beforeUnread,readerOpen,threadClosed,stillUnread,reply,photo,afterUnread,backToDate:!day.hidden,kept:scroll.scrollTop===before};`);
+  assert.match(dateJump.reply,/对方最新照片留言/);
+  assert.deepEqual({beforeUnread:dateJump.beforeUnread,readerOpen:dateJump.readerOpen,threadClosed:dateJump.threadClosed,stillUnread:dateJump.stillUnread,photo:dateJump.photo,afterUnread:dateJump.afterUnread,backToDate:dateJump.backToDate,kept:dateJump.kept},
+    {beforeUnread:'3 条未读',readerOpen:true,threadClosed:true,stillUnread:true,photo:true,afterUnread:'2 条未读',backToDate:true,kept:true},'日期页只提示未读，进入原文不清除；打开具体对话才清除这一处');
+  const bSecondDevice=await login('茜茜');
+  const secondFeed=(await call('/entries',undefined,bSecondDevice)).body;
+  assert.equal(secondFeed.unread.find(v=>v.date==='2026-12-24')?.count,2,'另一设备应读到同一账户的未读状态');
+  assert.equal((await call('/notes/seen',{ids:[incoming.body.note.id]},bSecondDevice)).body.seen,0,'重复标记应保持幂等');
+  await send('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:2,mobile:true});
+  const narrow=await evaluate(`await home();return {badge:document.querySelector('#home .unread-badge')?.textContent,
+    overflow:document.documentElement.scrollWidth-innerWidth};`);
+  assert.equal(narrow.badge,'2');assert.ok(narrow.overflow<=0,'320px 未读提示不应造成横向溢出');
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
   if(process.env.BLOCK_NOTES_CAPTURE){
     const folder=process.env.BLOCK_NOTES_CAPTURE;fs.mkdirSync(folder,{recursive:true});
     await evaluate(`await act('read:${id}');return true`);
     fs.writeFileSync(path.join(folder,'reader.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
-    await evaluate(`await act('date:${id}');await act('dayLatestReply:${id}');return true`);
+    await evaluate(`await act('date:${id}');await act('dayRead:${id}');document.querySelector('#reader [data-action="blockThread:photo:0"]').click();return true`);
     await sleep(350);
     fs.writeFileSync(path.join(folder,'direct-reply.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
   }
-  console.log('OK: 三类内容定位、旧选区、重试、备份、390px 小图标与日期留言直达/返回');
+  console.log('OK: 三类内容定位、旧选区、重试、备份、390px 未读提示与按对话已读');
 }
 main().catch(e=>{console.error('FAIL',e);process.exitCode=1}).finally(async()=>{try{ws?.close()}catch{}killTree(browser);server?.kill();await waitForExit(browser);await waitForExit(server);try{fs.rmSync(tmp,{recursive:true,force:true})}catch{}});

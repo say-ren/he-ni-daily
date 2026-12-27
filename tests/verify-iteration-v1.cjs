@@ -45,7 +45,7 @@ const waitForExit=proc=>new Promise(resolve=>{
   assert.ok(Array.from(longRow.preview.replace(/[\r\n]/g,'')).length<=100,'该场景摘要去换行后确实不足 100 字');
   const appSrc=fs.readFileSync(path.join(root,'site','app.js'),'utf8');
   assert.ok(!appSrc.includes('const quick='),'100 字规则不得再决定是否可回应');
-  assert.ok(appSrc.includes('expandCopy')&&appSrc.includes('entry-all'),'长文字应有展开入口且仍可回应');
+  assert.ok(appSrc.includes('expand-copy')&&appSrc.includes('entry-replies')&&appSrc.includes('dayRead:'),'长文字应有全文入口且可在原文回应');
   assert.equal(row.blocks.find(b=>b.kind==='text').truncated,false,'短内容文字块不折叠');
   assert.equal(longRow.blocks.find(b=>b.kind==='text').truncated,true,'换行多的长内容文字块应折叠');
   assert.equal(longRow.preview,Array.from(longBody).slice(0,120).join(''),'长内容摘要应截 120 个字符');
