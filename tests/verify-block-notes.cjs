@@ -98,12 +98,33 @@ async function main(){
     for(let i=0;i<40&&document.querySelector('#thread').hidden;i++)await new Promise(r=>setTimeout(r,100));
     const shown=document.querySelector('#msgs').textContent;
     document.querySelector('#thread [data-action=backThread]').click();
-    return {order,marks,shown,before,after:scroll.scrollTop,overflow:document.documentElement.scrollWidth-innerWidth,
+    const after=scroll.scrollTop;
+    reader.querySelector('[data-action=list]').click();
+    for(let i=0;i<40&&document.querySelector('#thread').hidden;i++)await new Promise(r=>setTimeout(r,100));
+    const overview={title:document.querySelector('#thread header b').textContent,count:document.querySelectorAll('#thread .msg').length,
+      quotes:document.querySelectorAll('#thread .message-quote').length,composer:!!document.querySelector('#thread #reply'),intermediate:!!document.querySelector('#list:not([hidden])')};
+    document.querySelector('#thread [data-action=backThread]').click();
+    return {order,marks,shown,before,after,overview,overflow:document.documentElement.scrollWidth-innerWidth,
       markHeight:reader.querySelector('.block-note-mark').getBoundingClientRect().height};`);
   assert.deepEqual(ui.order,['text','voice','photo','text','voice']);
   assert.deepEqual(ui.marks,keys.map(k=>'blockThread:'+k));
   assert.match(ui.shown,/第 4 处/);assert.doesNotMatch(ui.shown,/第 1 处|旧语音留言/);
+  assert.deepEqual(ui.overview,{title:'全部留言',count:7,quotes:7,composer:false,intermediate:false},'全部留言应直达时间顺序内容');
   assert.equal(ui.after,ui.before,'收起后应回到原文位置');assert.ok(ui.overflow<=0,'手机不应横向溢出');assert.ok(ui.markHeight<=32,'留言标识应紧凑');
-  console.log('OK: 文字/照片/两段语音各自留言、旧选区、重试、备份、390px 阅读顺序与返回位置');
+  const dateOverview=await evaluate(`await act('date:${id}');
+    const day=document.querySelector('#datePage'),scroll=day.querySelector('.scroll');scroll.scrollTop=80;const before=scroll.scrollTop;
+    await act('dayReplyList:${id}');const opened=document.querySelector('#thread header b').textContent;
+    document.querySelector('#thread [data-action=backThread]').click();
+    return {opened,back:!day.hidden,kept:scroll.scrollTop===before,intermediate:!!document.querySelector('#list:not([hidden])')};`);
+  assert.deepEqual(dateOverview,{opened:'全部留言',back:true,kept:true,intermediate:false},'日期页留言应直达并返回原位');
+  if(process.env.BLOCK_NOTES_CAPTURE){
+    const folder=process.env.BLOCK_NOTES_CAPTURE;fs.mkdirSync(folder,{recursive:true});
+    await evaluate(`await act('read:${id}');return true`);
+    fs.writeFileSync(path.join(folder,'reader.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await evaluate(`document.querySelector('#reader [data-action=list]').click();return true`);
+    await sleep(350);
+    fs.writeFileSync(path.join(folder,'overview.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  }
+  console.log('OK: 三类内容定位、旧选区、重试、备份、390px 小图标与全部留言直达/返回');
 }
 main().catch(e=>{console.error('FAIL',e);process.exitCode=1}).finally(async()=>{try{ws?.close()}catch{}killTree(browser);server?.kill();await waitForExit(browser);await waitForExit(server);try{fs.rmSync(tmp,{recursive:true,force:true})}catch{}});
