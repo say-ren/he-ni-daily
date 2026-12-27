@@ -54,12 +54,9 @@ async function verifyCloud(){
 async function verifyBrowser(){
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'he-ni-photo-notes-'));
   for(const f of ['server.cjs','seed.cjs','photo-samples.cjs'])fs.copyFileSync(path.join(root,f),path.join(tmp,f));
-  fs.mkdirSync(path.join(tmp,'site/vendor'),{recursive:true});
-  fs.copyFileSync(path.join(root,'site/vendor/pdf-lib.min.js'),path.join(tmp,'site/vendor/pdf-lib.min.js'));
-  for(const f of fs.readdirSync(path.join(root,'site'))){
-    const src=path.join(root,'site',f);
-    if(fs.statSync(src).isFile())fs.copyFileSync(src,path.join(tmp,'site',f));
-  }
+  fs.cpSync(path.join(root,'site'),path.join(tmp,'site'),{recursive:true});
+  fs.mkdirSync(path.join(tmp,'scripts'));fs.copyFileSync(path.join(root,'scripts/build.cjs'),path.join(tmp,'scripts/build.cjs'));
+  cp.execFileSync(process.execPath,[path.join(tmp,'scripts/build.cjs')]);
   const port=4218,dbg=debugPort(),base='http://127.0.0.1:'+port;
   const edge='C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
   const server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
@@ -122,7 +119,7 @@ async function verifyBrowser(){
     const exportData=await api('/export',null,cookieA);
     assert.ok(exportData.body.notes.some(n=>n.target==='photo'&&n.body==='照片里的橘子真好看'),'JSON 完整备份应包含照片回应目标');
 
-    // 真实浏览器：390px 打开照片全文 → 点「回应这张照片」→ 发送文字+语音 → 返回照片位置 → 全部批注与 PDF 兼容。
+    // 真实浏览器：390px 从照片小图标进入对话、发送文字+语音、返回原位，并检查 PDF。
     browser=cp.spawn(edge,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-extensions','--remote-debugging-port='+dbg,'--user-data-dir='+path.join(tmp,'edge'),'--window-size=390,844','about:blank'],{stdio:'ignore'});
     const target=await waitFor(async()=>{try{const list=await(await fetch('http://127.0.0.1:'+dbg+'/json')).json();return list.find(t=>t.type==='page')}catch{}},'浏览器调试端口');
     ws=new WebSocket(target.webSocketDebuggerUrl);
@@ -144,10 +141,11 @@ async function verifyBrowser(){
       for(let i=0;i<60&&!document.querySelector('#datePage')||document.querySelector('#datePage').hidden;i++)await new Promise(r=>setTimeout(r,100));
       const thumb=[...document.querySelectorAll('#datePage .entry-thumb')].find(el=>el.closest('[data-action^="dayRead:"]')?.dataset.action==='dayRead:${photoEntryId}');
       if(thumb.tagName==='BUTTON')thumb.click();else thumb.closest('[data-action^="dayRead:"]').click();
-      for(let i=0;i<60&&!document.querySelector('#reader .photo-reply');i++)await new Promise(r=>setTimeout(r,100));
-      const scroll=document.querySelector('#reader .scroll');scroll.scrollTop=Math.max(0,scroll.scrollHeight-scroll.clientHeight);
+      for(let i=0;i<60&&!document.querySelector('#reader [data-action="blockThread:photo:0"]');i++)await new Promise(r=>setTimeout(r,100));
+      const mark=document.querySelector('#reader [data-action="blockThread:photo:0"]');mark.scrollIntoView({block:'center'});
+      const scroll=document.querySelector('#reader .scroll');
       const beforeScroll=scroll.scrollTop;
-      document.querySelector('#reader .photo-reply').click();
+      mark.click();
       for(let i=0;i<60&&!document.querySelector('#thread .photo-quote');i++)await new Promise(r=>setTimeout(r,100));
       const quote={img:!!document.querySelector('#thread .photo-quote img'),source:document.querySelector('#thread .photo-quote span').textContent,
         messages:[...document.querySelectorAll('#msgs .message-text')].map(el=>el.textContent)};
@@ -162,20 +160,17 @@ async function verifyBrowser(){
       await new Promise(r=>setTimeout(r,150));
       const photoBox=document.querySelector('#reader .inline-photo').getBoundingClientRect();
       const back={readerVisible:!document.querySelector('#reader').hidden,photoInView:photoBox.top>=0&&photoBox.bottom<=window.innerHeight,
-        overflow:document.documentElement.scrollWidth-window.innerWidth,beforeScroll};
-      document.querySelector('#reader [data-action=list]').click();
-      for(let i=0;i<60&&!document.querySelector('.row[data-action=photoThread]');i++)await new Promise(r=>setTimeout(r,100));
-      const listPhoto=document.querySelector('.row[data-action=photoThread] strong').textContent;
-      return {quote,sent,back,listPhoto};
+        kept:scroll.scrollTop===beforeScroll,overflow:document.documentElement.scrollWidth-window.innerWidth};
+      return {quote,sent,back};
     `);
     assert.equal(ui.quote.img,true,'照片对话应持续展示缩略图');
-    assert.ok(ui.quote.source.includes('练习'),'照片对话应展示时间与来源');
+    assert.ok(ui.quote.source.includes('这张照片'),'照片对话应指向照片');
     assert.ok(ui.quote.messages.includes('照片里的橘子真好看'),'照片对话应读到已有照片回应');
     assert.equal(ui.sent,1,'照片回应只应保存一条');
     assert.equal(ui.back.readerVisible,true);
     assert.equal(ui.back.photoInView,true,'收起对话后应回到照片位置');
+    assert.equal(ui.back.kept,true,'收起对话后不应改变原文滚动位置');
     assert.equal(ui.back.overflow,0);
-    assert.equal(ui.listPhoto,'照片','全部批注应单列照片回应');
 
     // PDF 导出兼容：包含照片回应分组标注，不把照片回应与纯语音 0/0 混在一起。
     const pdf=await cdp.eval(`
@@ -183,16 +178,16 @@ async function verifyBrowser(){
       window.fetch=(...args)=>{const u=typeof args[0]==='string'?args[0]:args[0].url;if(u==='/export')return origFetch(...args).then(async r=>{const data=await r.json();captured.push(data);return new Response(JSON.stringify(data),{status:200,headers:{'Content-Type':'application/json'}})});return origFetch(...args)};
       const origBlob=URL.createObjectURL;let pdfSize=0;
       URL.createObjectURL=blob=>{pdfSize=blob.size;return origBlob.call(URL,blob)};
-      document.querySelector('#list header button').click();
-      for(let i=0;i<60&&document.querySelector('#reader').hidden;i++)await new Promise(r=>setTimeout(r,100));
       document.querySelector('#reader [data-action=readerBack]').click();
+      for(let i=0;i<60&&document.querySelector('#datePage').hidden;i++)await new Promise(r=>setTimeout(r,100));
+      document.querySelector('#datePage [data-action=home]').click();
       for(let i=0;i<60&&document.querySelector('#home').hidden;i++)await new Promise(r=>setTimeout(r,100));
       document.querySelector('#home [data-action=settings]').click();
       for(let i=0;i<60&&!document.querySelector('#settings [data-action=exportPdf]');i++)await new Promise(r=>setTimeout(r,100));
       document.querySelector('#settings [data-action=exportPdf]').click();
       for(let i=0;i<160&&!pdfSize;i++)await new Promise(r=>setTimeout(r,150));
       window.fetch=origFetch;URL.createObjectURL=origBlob;
-      return {pdfSize,photoNotes:captured[0]?.notes.filter(n=>n.target==='photo').length||0};
+      return {pdfSize,photoNotes:captured[0]?.notes.filter(n=>n.target==='photo'||n.target==='block'&&n.block_key==='photo:0').length||0};
     `);
     assert.ok(pdf.pdfSize>1000,'PDF 应正常生成: '+JSON.stringify(pdf));
     assert.ok(pdf.photoNotes>=2,'PDF 数据源应包含照片回应');

@@ -55,7 +55,7 @@ async function main(){
   const call=async(url,data,cookie=a)=>{const r=await fetch(base+url,{method:data?'POST':'GET',headers:{cookie,origin:base,...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,body:await r.json()}};
   const audio='data:audio/webm;base64,'+Buffer.from('clip').toString('base64');
   const photo='data:image/jpeg;base64,'+Buffer.from('picture').toString('base64');
-  const body='第一句写给你。第二句接着写。';
+  const body='第一句写给你。\n第二句接着写。';
   const segments=[{kind:'voice',position:7,audio,audio_seconds:3},{kind:'photo',position:7},{kind:'voice',position:body.length,audio,audio_seconds:5}];
   const entry=await call('/entries',{body,photo,photoAt:7,segments,clientId:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',stamp:'2026-12-24T10:00:00.000Z'});
   assert.equal(entry.status,201,JSON.stringify(entry.body));const id=entry.body.id;
@@ -74,8 +74,11 @@ async function main(){
   }
   const old=await call('/notes',{entry:id,start:0,end:2,body:'旧选区'});assert.equal(old.status,201);
   const legacy=await call('/notes',{entry:id,start:0,end:0,body:'旧语音留言'});assert.equal(legacy.status,201);
+  const whole=await call('/notes',{entry:id,start:0,end:8,body:'跨到换行末尾的留言'});assert.equal(whole.status,201);
+  const incoming=await call('/notes',{entry:id,start:0,end:0,target:'block',block_key:'photo:0',body:'对方最新照片留言',stamp:new Date(Date.now()+60000).toISOString()},a);
+  assert.equal(incoming.status,201);
   const data=(await call('/entries/'+id)).body;
-  assert.equal(data.notes.length,7);assert.equal(data.notes.filter(n=>n.block_key==='voice:0').length,1);assert.equal(data.notes.filter(n=>n.block_key==='voice:1').length,1);
+  assert.equal(data.notes.length,9);assert.equal(data.notes.filter(n=>n.block_key==='voice:0').length,1);assert.equal(data.notes.filter(n=>n.block_key==='voice:1').length,1);
   assert.equal(data.notes.find(n=>n.body==='旧选区').target,'text');
   assert.ok((await call('/export')).body.notes.some(n=>n.block_key==='voice:1'),'备份应保留块标识');
   browser=cp.spawn(edge,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-extensions','--remote-debugging-port='+debugPort(),'--user-data-dir='+path.join(tmp,'edge'),'about:blank'],{stdio:'ignore'});
@@ -99,32 +102,39 @@ async function main(){
     const shown=document.querySelector('#msgs').textContent;
     document.querySelector('#thread [data-action=backThread]').click();
     const after=scroll.scrollTop;
-    reader.querySelector('[data-action=list]').click();
+    reader.querySelector('[data-action=legacyThread]').click();
     for(let i=0;i<40&&document.querySelector('#thread').hidden;i++)await new Promise(r=>setTimeout(r,100));
-    const overview={title:document.querySelector('#thread header b').textContent,count:document.querySelectorAll('#thread .msg').length,
-      quotes:document.querySelectorAll('#thread .message-quote').length,composer:!!document.querySelector('#thread #reply'),intermediate:!!document.querySelector('#list:not([hidden])')};
+    const legacy={text:document.querySelector('#msgs').textContent,composer:!!document.querySelector('#thread #reply')};
     document.querySelector('#thread [data-action=backThread]').click();
-    return {order,marks,shown,before,after,overview,overflow:document.documentElement.scrollWidth-innerWidth,
+    return {order,marks,shown,before,after,legacy,whole:!!reader.querySelector('[data-action="bubble:0:8"]'),hasOverview:!!reader.querySelector('[data-action=list]'),overflow:document.documentElement.scrollWidth-innerWidth,
       markHeight:reader.querySelector('.block-note-mark').getBoundingClientRect().height};`);
   assert.deepEqual(ui.order,['text','voice','photo','text','voice']);
   assert.deepEqual(ui.marks,keys.map(k=>'blockThread:'+k));
   assert.match(ui.shown,/第 4 处/);assert.doesNotMatch(ui.shown,/第 1 处|旧语音留言/);
-  assert.deepEqual(ui.overview,{title:'全部留言',count:7,quotes:7,composer:false,intermediate:false},'全部留言应直达时间顺序内容');
+  assert.match(ui.legacy.text,/旧语音留言/);assert.equal(ui.legacy.composer,true,'旧留言仍可接着写');
+  assert.equal(ui.whole,true,'结束在换行处的旧留言仍可从原文进入');
+  assert.equal(ui.hasOverview,false,'不再保留重复的全部留言入口');
   assert.equal(ui.after,ui.before,'收起后应回到原文位置');assert.ok(ui.overflow<=0,'手机不应横向溢出');assert.ok(ui.markHeight<=32,'留言标识应紧凑');
-  const dateOverview=await evaluate(`await act('date:${id}');
+  const dateJump=await evaluate(`await act('date:${id}');
     const day=document.querySelector('#datePage'),scroll=day.querySelector('.scroll');scroll.scrollTop=80;const before=scroll.scrollTop;
-    await act('dayReplyList:${id}');const opened=document.querySelector('#thread header b').textContent;
+    await act('dayLatestReply:${id}');const opened=document.querySelector('#thread header b').textContent;
+    const reply=document.querySelector('#msgs').textContent,photo=!!document.querySelector('#thread .photo-quote img');
+    const composer=!!document.querySelector('#thread #reply');
     document.querySelector('#thread [data-action=backThread]').click();
-    return {opened,back:!day.hidden,kept:scroll.scrollTop===before,intermediate:!!document.querySelector('#list:not([hidden])')};`);
-  assert.deepEqual(dateOverview,{opened:'全部留言',back:true,kept:true,intermediate:false},'日期页留言应直达并返回原位');
+    const backToReader=!document.querySelector('#reader').hidden;
+    await act('readerBack');
+    return {opened,reply,photo,composer,backToReader,backToDate:!day.hidden,kept:scroll.scrollTop===before};`);
+  assert.equal(dateJump.opened,'留言');assert.match(dateJump.reply,/对方最新照片留言/);
+  assert.deepEqual({photo:dateJump.photo,composer:dateJump.composer,backToReader:dateJump.backToReader,backToDate:dateJump.backToDate,kept:dateJump.kept},
+    {photo:true,composer:true,backToReader:true,backToDate:true,kept:true},'日期页留言应直达可回复的对应内容，并返回原位');
   if(process.env.BLOCK_NOTES_CAPTURE){
     const folder=process.env.BLOCK_NOTES_CAPTURE;fs.mkdirSync(folder,{recursive:true});
     await evaluate(`await act('read:${id}');return true`);
     fs.writeFileSync(path.join(folder,'reader.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
-    await evaluate(`document.querySelector('#reader [data-action=list]').click();return true`);
+    await evaluate(`await act('date:${id}');await act('dayLatestReply:${id}');return true`);
     await sleep(350);
-    fs.writeFileSync(path.join(folder,'overview.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    fs.writeFileSync(path.join(folder,'direct-reply.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
   }
-  console.log('OK: 三类内容定位、旧选区、重试、备份、390px 小图标与全部留言直达/返回');
+  console.log('OK: 三类内容定位、旧选区、重试、备份、390px 小图标与日期留言直达/返回');
 }
 main().catch(e=>{console.error('FAIL',e);process.exitCode=1}).finally(async()=>{try{ws?.close()}catch{}killTree(browser);server?.kill();await waitForExit(browser);await waitForExit(server);try{fs.rmSync(tmp,{recursive:true,force:true})}catch{}});

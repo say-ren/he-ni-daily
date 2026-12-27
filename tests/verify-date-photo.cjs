@@ -55,11 +55,9 @@ async function verifyCloud(){
 async function verifyBrowser(){
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'he-ni-date-photo-'));
   for(const f of ['server.cjs','seed.cjs','photo-samples.cjs'])fs.copyFileSync(path.join(root,f),path.join(tmp,f));
-  fs.mkdirSync(path.join(tmp,'site'),{recursive:true});
-  for(const f of fs.readdirSync(path.join(root,'site'))){
-    const src=path.join(root,'site',f);
-    if(fs.statSync(src).isFile())fs.copyFileSync(src,path.join(tmp,'site',f));
-  }
+  fs.cpSync(path.join(root,'site'),path.join(tmp,'site'),{recursive:true});
+  fs.mkdirSync(path.join(tmp,'scripts'));fs.copyFileSync(path.join(root,'scripts/build.cjs'),path.join(tmp,'scripts/build.cjs'));
+  cp.execFileSync(process.execPath,[path.join(tmp,'scripts/build.cjs')]);
   const port=4217,dbg=debugPort(),base='http://127.0.0.1:'+port;
   const edge='C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
   const server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
@@ -106,7 +104,7 @@ async function verifyBrowser(){
       });
       return {dateTitle:document.querySelector('#datePage header')?.textContent,count:thumbs.length,
         width:first?.width,height:first?.height,objectFit:style?.objectFit,order,
-        replyButtons:document.querySelectorAll('#datePage .entry-all').length,
+        replyLinks:[...document.querySelectorAll('#datePage .entry-replies')].every(el=>el.dataset.action.startsWith('dayLatestReply:')),
         audioPlayers:document.querySelectorAll('#datePage .entry-audio .voice-bubble').length,
         overflow:document.documentElement.scrollWidth-window.innerWidth};
     `);
@@ -114,7 +112,7 @@ async function verifyBrowser(){
     assert.ok(Math.abs(dayResult.width-72)<0.1&&Math.abs(dayResult.height-72)<0.1,'缩略图应为 72x72px: '+JSON.stringify(dayResult));
     assert.equal(dayResult.objectFit,'cover','缩略图应按容器裁切');
     assert.equal(dayResult.overflow,0,'日期页不得横向溢出');
-    assert.ok(dayResult.replyButtons>0,'每篇应有全部对话入口');
+    assert.equal(dayResult.replyLinks,true,'有留言的日期行应直接跳到最近一处对话');
     assert.ok(dayResult.order.includes('thumb-first')&&dayResult.order.includes('text-first'),'应按 photo_at 保留照片前后位置: '+JSON.stringify(dayResult.order));
 
     // 点缩略图打开该条全文并展示大图。
@@ -168,9 +166,9 @@ async function verifyBrowser(){
       const thumb=entry?.querySelector('.entry-thumb'),txt=entry?.querySelector('.block-copy'),player=entry?.querySelector('.entry-audio');
       return {found:!!entry,thumbFirst:!!(thumb&&txt&&(thumb.compareDocumentPosition(txt)&Node.DOCUMENT_POSITION_FOLLOWING)),
         thumbButton:thumb?.tagName==='BUTTON',playerBelowThumb:!!(thumb&&player&&(thumb.compareDocumentPosition(player)&Node.DOCUMENT_POSITION_FOLLOWING)),
-        allDialog:!!entry?.querySelector('.entry-all'),overflow:document.documentElement.scrollWidth-window.innerWidth};
+        overflow:document.documentElement.scrollWidth-window.innerWidth};
     `);
-    assert.deepEqual(voiceRow,{found:true,thumbFirst:true,thumbButton:true,playerBelowThumb:true,allDialog:true,overflow:0},'语音+照片条目布局异常: '+JSON.stringify(voiceRow));
+    assert.deepEqual(voiceRow,{found:true,thumbFirst:true,thumbButton:true,playerBelowThumb:true,overflow:0},'语音+照片条目布局异常: '+JSON.stringify(voiceRow));
     console.log('OK: 390px 日期列表缩略图(72px/cover/photo_at 顺序)/点击进全文/语音+照片布局，均无横向溢出');
   }finally{
     try{ws?.close()}catch{};killTree(browser);server.kill();
