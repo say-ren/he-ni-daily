@@ -4,7 +4,7 @@ window.cloudApi = (() => {
   if (!config) return null;
   const sessionKey = 'journal-auth-' + config.url;
   let session = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
-  let refreshing,slot,voiceReady=false,entryVoiceReady=false,photoNotesReady=false,segmentsReady=false;
+  let refreshing,slot,voiceReady=false,entryVoiceReady=false,photoNotesReady=false,blockNotesReady=false,segmentsReady=false;
   const writes=new Map(),signedCache=new Map();
   function save(value) {
     if(session?.user?.id!==value?.user?.id){slot=null;signedCache.clear()}
@@ -128,8 +128,8 @@ window.cloudApi = (() => {
   function threadsOf(rows){
     const byTarget=new Map();
     for(const row of rows){
-      const target=row.target||'text',key=[row.entry,target,row.start,row.end,row.photo_at??''].join(':');
-      const value=byTarget.get(key)||{entry:row.entry,start:row.start,end:row.end,target,photo_at:row.photo_at??null,count:0};
+      const target=row.target||'text',key=[row.entry,target,row.start,row.end,row.photo_at??'',row.block_key??''].join(':');
+      const value=byTarget.get(key)||{entry:row.entry,start:row.start,end:row.end,target,photo_at:row.photo_at??null,block_key:row.block_key??null,count:0};
       value.count++;byTarget.set(key,value);
     }
     return [...byTarget.values()];
@@ -255,6 +255,10 @@ window.cloudApi = (() => {
         try{await request('/rest/v1/notes?select=target,photo_at&limit=0');photoNotesReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
       }
+      if(!blockNotesReady){
+        try{await request('/rest/v1/notes?select=block_key&limit=0');blockNotesReady=true}
+        catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
+      }
       if(!segmentsReady){
         try{await request('/rest/v1/entries?select=segments&limit=0');segmentsReady=true}
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
@@ -267,7 +271,7 @@ window.cloudApi = (() => {
         table('notes','select=stamp&author=eq.'+other)
       ]);
       return {
-        who, voiceReady, entryVoiceReady, photoNotesReady, segmentsReady, activity:activityOf(otherEntries,otherNotes),
+        who, voiceReady, entryVoiceReady, photoNotesReady, blockNotesReady, segmentsReady, activity:activityOf(otherEntries,otherNotes),
         first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
         archive
       };
@@ -276,7 +280,7 @@ window.cloudApi = (() => {
       const id=Number(routeOf(path).split('/')[2]),q=paramsOf(path);
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds((await table('entries','id=eq.'+id+'&select=stamp'))[0]?.stamp);
       const rows=await table('entries','select=id,author,stamp,body,photo,photo_at,audio_seconds,audio_path'+(segmentsReady?',segments':'')+'&stamp=gte.'+encodeURIComponent(from)+'&stamp=lt.'+encodeURIComponent(to)+'&order=stamp.asc,id.asc');
-      const notes=rows.length?await table('notes','select=entry,start,end,target,photo_at&entry=in.('+rows.map(r=>r.id).join(',')+')'):[];
+      const notes=rows.length?await table('notes','select=entry,start,end,target,photo_at'+(blockNotesReady?',block_key':'')+'&entry=in.('+rows.map(r=>r.id).join(',')+')'):[];
       const threads=threadsOf(notes);
       const counts=new Map();for(const n of notes)counts.set(n.entry,(counts.get(n.entry)||0)+1);
       return {from,to,entries:await Promise.all(rows.map(async({body,audio_path,segments,...item})=>({...item,
@@ -328,7 +332,8 @@ window.cloudApi = (() => {
         const matches=await table(tableName,filter);
         const found=matches.find(r=>r.body===data.body&&(tableName==='entries'||r.entry===data.entry)
           &&(tableName!=='notes'||(r.start===data.start&&r.end===data.end&&(r.target||'text')===(data.target||'text')
-            &&(data.target!=='photo'||r.photo_at===data.photo_at))));
+            &&(data.target!=='photo'||r.photo_at===data.photo_at)
+            &&(data.target!=='block'||r.block_key===data.block_key))));
         if(found)return tableName==='entries'?{id:found.id}:tableName==='notes'?{note:await safeNoteMedia(found)}:{};
       }
       if(tableName==='entries'){

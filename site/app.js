@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clock=stamp=>new Date(stamp).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
 const day=stamp=>new Date(stamp).toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric'});
-let me,record,notes,offsets,fromList,requestVersion=0,noticeTimer,voiceEnabled=false,entryVoiceEnabled=false,photoNotesReady=false,segmentsReady=false;
+let me,record,notes,offsets,fromList,requestVersion=0,noticeTimer,voiceEnabled=false,entryVoiceEnabled=false,photoNotesReady=false,blockNotesReady=false,segmentsReady=false;
 const nameOf=id=>id==='A'?'练习':'茜茜';
 function notify(text){$('notice').textContent=text;$('notice').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('notice').hidden=true,3500)}
 async function api(path,data,progress){
@@ -126,6 +126,7 @@ async function home(background=false){
   voiceEnabled=feed.voiceReady===true;
   entryVoiceEnabled=feed.entryVoiceReady===true;
   photoNotesReady=feed.photoNotesReady===true;
+  blockNotesReady=feed.blockNotesReady===true;
   segmentsReady=feed.segmentsReady===true;
   let turn=me;
   if(feed.first){const f=JSON.parse(feed.first);const serial=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate());turn=(serial(new Date())-serial(new Date(f.stamp)))/86400000%2===0?f.author:(f.author==='A'?'B':'A')}
@@ -389,8 +390,8 @@ function storeReply(key,value){
   try{localStorage.setItem('reply-'+key,JSON.stringify(value))}catch{}
 }
 const readingPanel='reader';
-const replyKey=()=>photoThread?[me,record.id,'photo'].join(':'):[me,record.id,...offsets].join(':');
-let dayThread=false,photoThread=false;
+const replyKey=()=>blockThreadKey?[me,record.id,'block',blockThreadKey].join(':'):photoThread?[me,record.id,'photo'].join(':'):[me,record.id,...offsets].join(':');
+let dayThread=false,photoThread=false,blockThreadKey=null;
 async function read(id){
   const version=++requestVersion;
   const entryRow=archive.find(v=>v.id===id);
@@ -405,58 +406,64 @@ async function read(id){
   const neighbor=(v,label)=>v?button(label,'adjacent:'+v.id):'';
   const paging='<nav class="paging" aria-label="相邻记录">'+neighbor(siblings[position+1],'‹ 上一条')+neighbor(siblings[position-1],'下一条 ›')+'</nav>';
   const hasVoice=(record.segments||[]).some(s=>s.kind==='voice')||!!record.audio_seconds;
-  const controls='<footer>'+(record.body?button('给选中的话留言','selection'):hasVoice?button('给这段语音留言','entryReply'):'')+button('查看留言','list')+'</footer>';
+  const controls='<footer>'+(record.body?button('给选中的话留言','selection'):hasVoice&&!blockNotesReady?button('给这段语音留言','entryReply'):'')+button('查看留言','list')+'</footer>';
   page('reader',header(button(readerParent==='datePage'?'‹ 当天':'‹ 首页','readerBack'),'原文')+'<div class="scroll"><div class="intro">'+day(record.stamp)+' '+clock(record.stamp)+' · '+nameOf(record.author)+'</div>'+content+paging+'</div>'+controls);
   updateMarks();
   return true;
 }
 function noteGroups(){
   const groups=new Map();
-  for(const n of notes){const target=n.target||'text',k=[target,n.start,n.end,n.photo_at??''].join(':');
-    const g=groups.get(k)||{a:n.start,b:n.end,target,count:0};g.count++;groups.set(k,g)}
+  for(const n of notes){const target=n.target||'text',k=[target,n.start,n.end,n.photo_at??'',n.block_key??''].join(':');
+    const g=groups.get(k)||{a:n.start,b:n.end,target,block_key:n.block_key??null,count:0};g.count++;groups.set(k,g)}
   return groups;
+}
+const blockKeyOf=b=>b.type==='text'?'text:'+b.start+':'+b.end:b.type==='photo'?'photo:0':'voice:'+b.index;
+function blockNoteMark(key,count){
+  const mark=document.createElement('button');mark.className='block-note-mark';mark.dataset.action='blockThread:'+key;
+  mark.textContent=count?count+' 条留言':'留言';mark.setAttribute('aria-label',(count?'查看':'给')+'这块内容'+(count?'的 '+count+' 条留言':'留言'));
+  return mark;
 }
 function updateMarks(){
   const groups=noteGroups();
   $(readingPanel).querySelector('[data-action=list]').textContent='查看留言';
-  $('text').innerHTML=[...record.body.matchAll(/[^\n]+/g)].map(m=>{
-    const a=m.index,b=a+m[0].length,active=[...groups.values()].filter(g=>g.target==='text'&&g.a<b&&g.b>a);
-    const cuts=[...new Set([a,b,...active.flatMap(g=>[Math.max(a,g.a),Math.min(b,g.b)])])].sort((x,y)=>x-y);
-    let html='';
-    for(let i=1;i<cuts.length;i++){
-      const x=cuts[i-1],y=cuts[i];
-      html+='<span data-offset="'+x+'" class="'+(active.some(g=>g.a<y&&g.b>x)?'marked':'')+'">'+esc(record.body.slice(x,y))+'</span>';
-      for(const g of active.filter(g=>g.b===y))html+='<button class="bubble" aria-label="查看这句的 '+g.count+' 条留言" data-action="bubble:'+g.a+':'+g.b+'">'+g.count+'</button>';
+  const root=$('text');root.replaceChildren();
+  // 按发表时的顺序逐块绘制；正文选区继续使用原始 UTF-16 偏移。
+  for(const b of contentBlocks(record)){
+    if(b.type==='text'){
+      const lines=[...record.body.slice(b.start,b.end).matchAll(/[^\n]+/g)];
+      lines.forEach((m,i)=>{
+        const a=b.start+m.index,end=a+m[0].length,active=[...groups.values()].filter(g=>g.target==='text'&&g.a<end&&g.b>a);
+        const cuts=[...new Set([a,end,...active.flatMap(g=>[Math.max(a,g.a),Math.min(end,g.b)])])].sort((x,y)=>x-y);
+        let html='';
+        for(let j=1;j<cuts.length;j++){
+          const x=cuts[j-1],y=cuts[j];
+          html+='<span data-offset="'+x+'" class="'+(active.some(g=>g.a<y&&g.b>x)?'marked':'')+'">'+esc(record.body.slice(x,y))+'</span>';
+          for(const g of active.filter(g=>g.b===y))html+='<button class="bubble" aria-label="查看这句的 '+g.count+' 条留言" data-action="bubble:'+g.a+':'+g.b+'">'+g.count+'</button>';
+        }
+        const p=document.createElement('p');p.innerHTML=html;
+        if(i===0&&blockNotesReady){const key=blockKeyOf(b),count=[...groups.values()].filter(g=>g.target==='block'&&g.block_key===key).reduce((n,g)=>n+g.count,0);p.className='reader-text-block';p.prepend(blockNoteMark(key,count))}
+        root.append(p);
+      });
+      continue;
     }
-    return '<p>'+html+'</p>'
-  }).join('');
-  // 文字/照片/语音按片段数组的创作顺序插入；data-offset 仍在原 span 上，批注选区不受影响。
-  const paras=[...$('text').children];
-  // 倒序插到同一锚点前，保证同 position 的多个片段仍按 segments 数组（创作顺序）排列。
-  const media=Array.isArray(record.segments)?record.segments.slice().reverse():[];
-  for(const s of media){
-    const pos=Number(s?.position)||0;
-    const next=paras.find(p=>Number(p.firstElementChild?.dataset?.offset??Infinity)>=pos);
+    const s=b.type==='voice'?(record.segments||[]).find(part=>part.kind==='voice'&&part.index===b.index):null;
     let block;
-    if(s.kind==='photo'){
+    if(b.type==='photo'){
       if(!record.photo)continue;
       const photo=document.createElement('button');photo.className='inline-photo';photo.setAttribute('aria-label','查看大图');const img=new Image();img.src=record.photo;img.alt='记录照片';photo.append(img);
       photo.onclick=()=>{const dialog=document.createElement('dialog');dialog.className='lightbox';dialog.innerHTML='<button autofocus>关闭</button>';dialog.append(img.cloneNode());document.body.append(dialog);dialog.onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();dialog.showModal()};
       block=document.createElement('div');block.className='photo-block';block.append(photo);
-      if(photoNotesReady){const reply=document.createElement('button');reply.className='photo-reply';reply.dataset.action='photoReply';reply.textContent='给照片留言';block.append(reply)}
-    }else if(s.kind==='voice'){
-      block=document.createElement('div');block.className='segment-audio';block.dataset.position=String(pos);
-      const load=s.audio?null:async()=>(await api('/entry-voice/'+record.id+'/'+s.index)).audio;
-      block.append(window.voicePlayer.create({src:s.audio||undefined,seconds:s.audio_seconds,
-        label:nameOf(record.author)+'的第 '+(Number(s.index)+1)+' 段语音',...(load?{load}:{})}));
+      if(!blockNotesReady&&photoNotesReady){const reply=document.createElement('button');reply.className='photo-reply';reply.dataset.action='photoReply';reply.textContent='给照片留言';block.append(reply)}
+    }else if(b.type==='voice'){
+      block=document.createElement('div');block.className='segment-audio';
+      const load=s?.audio?null:async()=>(await api('/entry-voice/'+record.id+'/'+b.index)).audio;
+      block.append(window.voicePlayer.create({src:s?.audio||undefined,seconds:s?.audio_seconds??b.seconds,
+        label:nameOf(record.author)+'的第 '+(Number(b.index)+1)+' 段语音',...(load?{load}:{})}));
     }else continue;
-    // 有对话的媒体块旁显示该处的气泡与数量，不与播放/看大图热区重叠。
-    const target=s.kind==='photo'?'photo':'voice';
-    const group=[...groups.values()].find(g=>target==='photo'?g.target==='photo':g.target==='text'&&g.a===0&&g.b===0);
-    if(group){const bubble=document.createElement('button');bubble.className='bubble';
-      bubble.dataset.action=s.kind==='photo'?'photoReply':'voiceReply';
-      bubble.setAttribute('aria-label','查看这处的 '+group.count+' 条留言');bubble.textContent=group.count;block.append(bubble)}
-    $('text').insertBefore(block,next||null);
+    const key=blockKeyOf(b),count=[...groups.values()].filter(g=>g.target==='block'&&g.block_key===key||b.type==='photo'&&g.target==='photo').reduce((n,g)=>n+g.count,0);
+    if(blockNotesReady)block.prepend(blockNoteMark(key,count));
+    else if(b.type==='photo'&&count){const bubble=document.createElement('button');bubble.className='bubble';bubble.dataset.action='photoReply';bubble.textContent=count;block.append(bubble)}
+    root.append(block);
   }
 }
 function selectedQuote(){
@@ -484,24 +491,30 @@ function selection(){
   const q=selectedQuote();if(!q)return notify('长按或拖选想留言的文字');
   $('quoteAction').hidden=true;getSelection().removeAllRanges();thread(q.a,q.b,false)
 }
-function list(){const groups=new Map();for(const n of notes){const key=n.target==='photo'?'photo:'+(n.photo_at??0):n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
-  const rows=[...groups.values()].sort((a,b)=>(a[0].target==='photo')!==(b[0].target==='photo')?(a[0].target==='photo'?1:-1):a[0].start-b[0].start).map(g=>{const n=g.at(-1),photo=n.target==='photo',whole=!photo&&n.start===0&&n.end===record.body.length;const quote=photo?'照片':whole?'整篇日记':record.body.slice(n.start,n.end)||'这条语音';const chars=Array.from(quote),label=chars.slice(0,36).join('')+(chars.length>36?'…':'');return '<button class="row" data-action="'+(photo?'photoThread':'thread:'+n.start+':'+n.end)+'"><strong>'+esc(label)+'</strong><small>'+g.length+' 条留言 · '+nameOf(n.author)+'：'+esc(n.body||('语音 · '+n.audio_seconds+'秒'))+'</small></button>'}).join('');
+function list(){const groups=new Map();for(const n of notes){const key=n.target==='block'?'block:'+n.block_key:n.target==='photo'?'photo:'+(n.photo_at??0):n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
+  const rows=[...groups.values()].map(g=>{const n=g.at(-1),photo=n.target==='photo',block=n.target==='block',whole=!photo&&!block&&record.body.length>0&&n.start===0&&n.end===record.body.length;const part=block?blockLabel(n.block_key):photo?'照片':whole?'整篇日记':record.body.slice(n.start,n.end)||'整篇语音';const chars=Array.from(part),label=chars.slice(0,36).join('')+(chars.length>36?'…':'');return '<button class="row" data-action="'+(block?'blockThread:'+n.block_key:photo?'photoThread':'thread:'+n.start+':'+n.end)+'"><strong>'+esc(label)+'</strong><small>'+g.length+' 条留言 · '+nameOf(n.author)+'：'+esc(n.body||('语音 · '+n.audio_seconds+'秒'))+'</small></button>'}).join('');
   page('list',header(button('‹ 原文','reader'),'这篇的留言')+'<div class="scroll">'+(rows||'<p class="empty">还没有留言</p>')+'</div>');
 }
+function blockLabel(key){
+  if(key==='photo:0')return '这张照片';
+  if(key?.startsWith('voice:'))return '第 '+(Number(key.split(':')[1])+1)+' 段语音';
+  const parts=key?.split(':');return parts?.[0]==='text'?record.body.slice(Number(parts[1]),Number(parts[2])):'这块内容';
+}
+function blockPreview(key){const chars=Array.from(blockLabel(key));return chars.slice(0,120).join('')+(chars.length>120?'…':'')}
 let sheetUnderlay='reader';
-function thread(a,b,listOrigin,inDay=false,photo=false,underlayId){
-  dayThread=inDay;photoThread=photo;offsets=[a,b];fromList=listOrigin;
+function thread(a,b,listOrigin,inDay=false,photo=false,underlayId,blockKey=null){
+  dayThread=inDay;photoThread=photo;blockThreadKey=blockKey;offsets=[a,b];fromList=listOrigin;
   sheetUnderlay=underlayId||(inDay?'datePage':'reader');
   // 对话面板只聚焦一个目标：照片显示缩略图、语音显示对应语音条与准确时长、整篇显示简短上下文。
-  const voicePart=(record.segments||[]).find(s=>s.kind==='voice');
-  const voiceQuote=!photo&&a===0&&b===0&&!!voicePart,
-        wholeQuote=!photo&&!inDay&&a===0&&b===record.body.length;
-  const quoteLabel=photo?'这张照片':voiceQuote?'这段语音':wholeQuote?'这篇日记':'这句话';
-  const quoteContent=photo?'<img src="'+esc(record.photo)+'" alt="留言所指的照片">'
+  const voicePart=(record.segments||[]).find(s=>s.kind==='voice'&&(!blockKey||s.index===Number(blockKey.split(':')[1])));
+  const voiceQuote=blockKey?.startsWith('voice:')||!blockKey&&!photo&&a===0&&b===0&&!!voicePart,
+        wholeQuote=!blockKey&&!photo&&!inDay&&a===0&&b===record.body.length;
+  const quoteLabel=photo||blockKey==='photo:0'?'这张照片':voiceQuote?'这段语音':wholeQuote?'这篇日记':'这句话';
+  const quoteContent=photo||blockKey==='photo:0'?'<img src="'+esc(record.photo)+'" alt="留言所指的照片">'
     :voiceQuote?'<div id="quoteVoice"></div>'
-    :'<span class="quote-copy">'+esc(wholeQuote?record.body:
+    :'<span class="quote-copy">'+esc(blockKey?blockPreview(blockKey):wholeQuote?record.body:
       record.body.slice(a,b)||('语音 · '+(voicePart?.audio_seconds||record.audio_seconds||0)+' 秒'))+'</span>';
-  const quote='<aside class="quote'+(photo?' photo-quote':voiceQuote?' voice-quote':'')+'"><span class="quote-label">写给'+quoteLabel+'</span>'+quoteContent+'</aside>';
+  const quote='<aside class="quote'+(photo||blockKey==='photo:0'?' photo-quote':voiceQuote?' voice-quote':'')+'"><span class="quote-label">写给'+quoteLabel+'</span>'+quoteContent+'</aside>';
   page('thread',header(button('‹ 返回','backThread'),'留言')+'<div class="scroll thread-conversation" id="threadConversation">'+quote+'<div id="msgs"></div></div><div id="voiceComposer"></div><div id="replyStatus" class="save-feedback" role="status" hidden></div><footer><textarea id="reply" rows="1" placeholder="写一句话…" maxlength="4000" aria-label="留言内容"></textarea>'+button('发送','send',true)+'</footer>');
   const sheet=$('thread'),underlay=$(sheetUnderlay);underlay.hidden=false;underlay.inert=true;
   sheet.setAttribute('role','dialog');sheet.setAttribute('aria-label','留言');sheet.setAttribute('aria-modal','true');
@@ -513,7 +526,7 @@ function thread(a,b,listOrigin,inDay=false,photo=false,underlayId){
   input.onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(!send.disabled)send.click()}};
   if(voiceEnabled)window.diaryVoice.mount(draftReplyKey,$('voiceComposer'),()=>{storeReply(draftReplyKey,{body:input.value});adjust()},adjust);
   else window.diaryVoice.leave();
-  if(voiceQuote)$('quoteVoice').append(window.voicePlayer.create({src:voicePart.audio||undefined,seconds:voicePart.audio_seconds,
+  if(voiceQuote&&voicePart)$('quoteVoice').append(window.voicePlayer.create({src:voicePart.audio||undefined,seconds:voicePart.audio_seconds,
     label:nameOf(record.author)+'的语音',...(voicePart.audio?{}:{load:async()=>(await api('/entry-voice/'+record.id+'/'+voicePart.index)).audio})}));
   adjust();messages()
 }
@@ -532,11 +545,11 @@ function refreshReplyCounts(){
   if(bubble){bubble.innerHTML=count?'<span>'+count+'</span>':'';bubble.setAttribute('aria-label','查看这篇的 '+count+' 条留言')}
 }
 function messages(){
-  const [a,b]=offsets,conversation=(dayThread?notes:photoThread?notes.filter(n=>n.target==='photo'):notes.filter(n=>(n.target||'text')==='text'&&n.start===a&&n.end===b)).slice().sort((x,y)=>Date.parse(x.stamp)-Date.parse(y.stamp)||x.id-y.id);
+  const [a,b]=offsets,conversation=(dayThread?notes:blockThreadKey?notes.filter(n=>n.target==='block'&&n.block_key===blockThreadKey||blockThreadKey==='photo:0'&&n.target==='photo'):photoThread?notes.filter(n=>n.target==='photo'):notes.filter(n=>(n.target||'text')==='text'&&n.start===a&&n.end===b)).slice().sort((x,y)=>Date.parse(x.stamp)-Date.parse(y.stamp)||x.id-y.id);
   $('reply').placeholder=conversation.length?'接着写…':'写一句话…';
   window.voicePlayer.pauseAll();
   $('msgs').innerHTML=conversation.map(n=>'<div class="msg '+(n.author===me?'mine':'theirs')+'"><small>'+nameOf(n.author)+' · '+shortDate(n.stamp)+' '+clock(n.stamp)+'</small>'+
-    (dayThread&&(n.target==='photo'||n.start!==0||n.end!==record.body.length)?'<blockquote class="message-quote">'+esc(n.target==='photo'?'照片':record.body.slice(n.start,n.end))+'</blockquote>':'')+
+    (dayThread&&(n.target==='photo'||n.target==='block'||n.start!==0||n.end!==record.body.length)?'<blockquote class="message-quote">'+esc(n.target==='block'?blockPreview(n.block_key):n.target==='photo'?'照片':record.body.slice(n.start,n.end)||'整篇语音')+'</blockquote>':'')+
     (n.body?'<div class="message-text">'+esc(n.body)+'</div>':'')+
     (n.audio||n.audio_path?'<div class="voice-slot" data-note="'+n.id+'"></div>':'')+'</div>').join('');
   for(const box of $('msgs').querySelectorAll('.voice-slot')){
@@ -634,10 +647,11 @@ async function makeDiaryPdf(data,progress=()=>{}){
       y+=12;await text('补记 · '+day(add.stamp)+' '+clock(add.stamp),{size:13,color:'#667566'});await text(add.body);
     }
     const groups=new Map();
-    for(const n of data.notes.filter(n=>n.entry===entry.id)){const key=n.target==='photo'?'photo:'+(n.photo_at??0):n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
+    for(const n of data.notes.filter(n=>n.entry===entry.id)){const key=n.target==='block'?'block:'+n.block_key:n.target==='photo'?'photo:'+(n.photo_at??0):n.start+':'+n.end;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(n)}
     if(groups.size){y+=18;await need(80);await text('留言',{size:15,bold:true,color:'#49634c'})}
     for(const notes of [...groups.values()].sort((a,b)=>(a[0].target==='photo')!==(b[0].target==='photo')?(a[0].target==='photo'?1:-1):a[0].start-b[0].start)){
-      y+=8;await text('写给：'+(notes[0].target==='photo'?'照片':entry.body.slice(notes[0].start,notes[0].end)||'这条语音'),{size:15,color:'#526d54',indent:12});
+      const target=notes[0],part=target.target==='block'?target.block_key==='photo:0'?'照片':target.block_key?.startsWith('voice:')?'第 '+(Number(target.block_key.split(':')[1])+1)+' 段语音':entry.body.slice(Number(target.block_key.split(':')[1]),Number(target.block_key.split(':')[2])):target.target==='photo'?'照片':entry.body.slice(target.start,target.end)||'整篇语音';
+      y+=8;await text('写给：'+part,{size:15,color:'#526d54',indent:12});
       for(const n of notes.sort((a,b)=>Date.parse(a.stamp)-Date.parse(b.stamp)||a.id-b.id)){
         await need(70);await text(author(n.author)+' · '+day(n.stamp)+' '+clock(n.stamp),{size:12,color:'#758071',indent:12});
         if(n.body)await text(n.body,{size:15,indent:12});if(n.audio_path||n.audio)await text('[语音 · '+n.audio_seconds+' 秒，请在网站播放]',{size:14,indent:12,color:'#667566'});y+=7;
@@ -697,9 +711,10 @@ async function act(action,source){
       return thread(0,record.body.length,false,true,false,'datePage');
     }
     case 'quickRead':{
-      const [a,b]=offsets,wasPhoto=photoThread,ok=await read(record.id);
+      const [a,b]=offsets,wasPhoto=photoThread,wasBlock=blockThreadKey,ok=await read(record.id);
       if(ok)requestAnimationFrame(()=>{
-        const target=wasPhoto?document.querySelector('#reader .inline-photo')
+        const target=wasBlock?document.querySelector('#reader [data-action="blockThread:'+wasBlock+'"]')
+          :wasPhoto?document.querySelector('#reader .inline-photo')
           :a===0&&b===0?document.querySelector('#reader .segment-audio')
           :document.querySelector('#reader [data-action="bubble:'+a+':'+b+'"]')||document.querySelector('#reader #text [data-offset="'+a+'"]');
         target?.scrollIntoView({block:'center'});
@@ -715,8 +730,9 @@ async function act(action,source){
     case 'entryReply':return thread(0,record.body.length,false);
     case 'voiceReply':return thread(0,0,false);
     case 'photoReply':return thread(0,0,false,false,true);
+    case 'blockThread':return thread(0,0,!!$('list')&&!$('list').hidden,false,false,undefined,[x,y,z].filter(v=>v!==undefined).join(':'));
     case 'reader':{
-      const wasPhoto=photoThread;photoThread=false;show(readingPanel);
+      const wasPhoto=photoThread;photoThread=false;blockThreadKey=null;show(readingPanel);
       if(wasPhoto)requestAnimationFrame(()=>document.querySelector('#reader .inline-photo')?.scrollIntoView({block:'center'}));
       return;
     }
@@ -736,7 +752,7 @@ async function act(action,source){
       if(!body&&!voice)throw Error('先写点内容或录一段语音');
       const cached=storedReply(key),meta=cached.body.trim()===body&&cached.attempt?cached.attempt:attempt();
       storeReply(key,{body:$('reply').value,attempt:meta});
-      const result=await api('/notes',{entry:record.id,start,end,body,...(photoThread?{target:'photo',photo_at:record.photo_at??0}:{}),...(voice||{}),...meta},progress);
+      const result=await api('/notes',{entry:record.id,start,end,body,...(blockThreadKey?{target:'block',block_key:blockThreadKey}:photoThread?{target:'photo',photo_at:record.photo_at??0}:{}),...(voice||{}),...meta},progress);
       await window.diaryVoice.clear().catch(()=>{});
       replyDrafts.delete(key);try{localStorage.removeItem('reply-'+key)}catch{}
       $('reply').value='';$('reply').style.height='auto';

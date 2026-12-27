@@ -252,6 +252,11 @@ article .bubble{display:inline-flex;vertical-align:middle;align-items:center;jus
 .block-actions button{min-height:40px;padding:8px 12px;font-size:13px;background:var(--surface);border:1px solid var(--line)}
 .segment-audio{margin:14px 0}
 .segment-audio .voice-bubble{width:var(--voice-width)}
+.reader-text-block{display:flow-root}
+.block-note-mark{display:block;width:max-content;min-width:40px;min-height:28px;margin:0 0 4px auto;padding:3px 5px;border:0;border-radius:4px;background:transparent;color:var(--muted);font:500 11px/1.3 var(--face);text-align:right}
+.block-note-mark:hover,.block-note-mark:focus-visible{color:var(--accent);background:var(--soft)}
+.photo-block>.block-note-mark,.segment-audio>.block-note-mark{margin-bottom:0}
+.photo-block>.inline-photo{margin-top:4px}
 @media(max-width:360px){.compose-blocks>.block-voice,.compose-blocks>.voice-recorder{padding:10px}.block-actions button{flex:1 1 auto}}
 
 /* 时间线：保留日记页的连续阅读感，用紧凑元信息与引用回复提高扫读效率。 */

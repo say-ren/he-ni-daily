@@ -24,7 +24,7 @@ require('./seed.cjs')(db);
 require('./photo-samples.cjs')(db);
 db.exec('CREATE TABLE IF NOT EXISTS additions(id INTEGER PRIMARY KEY,entry INTEGER NOT NULL REFERENCES entries(id),stamp TEXT NOT NULL,body TEXT NOT NULL)');
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
-for(const [column,type] of [['target',"TEXT NOT NULL DEFAULT 'text'"],['photo_at','INTEGER']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
+for(const [column,type] of [['target',"TEXT NOT NULL DEFAULT 'text'"],['photo_at','INTEGER'],['block_key','TEXT']])if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name===column))db.exec('ALTER TABLE notes ADD COLUMN '+column+' '+type);
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name===column))db.exec('ALTER TABLE entries ADD COLUMN '+column+' '+type);
 // 多段语音片段：按创作顺序排列，position 仍是正文的 UTF-16 偏移（与照片、批注同口径）。
 if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name==='segments'))db.exec("ALTER TABLE entries ADD COLUMN segments TEXT NOT NULL DEFAULT '[]'");
@@ -103,8 +103,8 @@ function activityOf(who){
   return [...byDate.values()];
 }
 function threadsOf(id){
-  return db.prepare('SELECT start,end,target,photo_at,count(*) AS count FROM notes WHERE entry=? GROUP BY start,end,target,photo_at').all(id)
-    .map(r=>({entry:id,start:r.start,end:r.end,target:r.target||'text',photo_at:r.photo_at??null,count:r.count}));
+  return db.prepare('SELECT start,end,target,photo_at,block_key,count(*) AS count FROM notes WHERE entry=? GROUP BY start,end,target,photo_at,block_key').all(id)
+    .map(r=>({entry:id,start:r.start,end:r.end,target:r.target||'text',photo_at:r.photo_at??null,block_key:r.block_key??null,count:r.count}));
 }
 const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
@@ -141,7 +141,7 @@ const server=http.createServer(async(req,res)=>{
       sessions.delete(token);res.setHeader('Set-Cookie','session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');return json(res,200,{});
     }
     if(!post && req.method==='GET' && route==='/entries'){
-      return json(res,200,{who,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,segmentsReady:true,
+      return json(res,200,{who,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,blockNotesReady:true,segmentsReady:true,
         activity:activityOf(who),
         first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
         archive:db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all()});
@@ -218,25 +218,41 @@ const server=http.createServer(async(req,res)=>{
     }
     if(post && route==='/notes'){
       const data=await payload(req),{entry,start,end,body}=data;
-      if(data.target!==undefined&&data.target!=='photo'&&data.target!=='text')fail(400,'回应目标无效');
-      const target=data.target==='photo'?'photo':'text';
+      if(data.target!==undefined&&!['photo','text','block'].includes(data.target))fail(400,'回应目标无效');
+      const target=data.target||'text';
       if(![entry,start,end].every(Number.isSafeInteger))fail(400,'原文位置无效');
       const row=db.prepare('SELECT body,audio,audio_seconds,segments,photo,photo_at FROM entries WHERE id=?').get(entry);
       if(!row)fail(400,'记录不存在');
-      const hasVoice=!!row.audio||segmentsOf(row).length>0;
-      let photoAt=null;
+      if(target!=='block'&&data.block_key!=null||target==='block'&&data.photo_at!=null)fail(400,'内容块留言目标无效');
+      const hasVoice=!!row.audio||segmentsOf(row).some(s=>s.kind==='voice');
+      let photoAt=null,blockKey=null;
       if(target==='photo'){
         if(!row.photo||start!==0||end!==0||!Number.isSafeInteger(data.photo_at)||data.photo_at!==(row.photo_at??0))fail(400,'照片回应目标无效');
         photoAt=data.photo_at;
+      }else if(target==='block'){
+        blockKey=String(data.block_key||'');
+        const text=/^text:(\d+):(\d+)$/.exec(blockKey),voice=/^voice:(\d+)$/.exec(blockKey);
+        let textBlock=false,cursor=0;
+        if(text){
+          for(const segment of segmentsOf(row)){
+            const pos=segment.position;
+            if(pos>cursor){if(Number(text[1])===cursor&&Number(text[2])===pos&&row.body.slice(cursor,pos).trim())textBlock=true;cursor=pos}
+          }
+          if(cursor<row.body.length&&Number(text[1])===cursor&&Number(text[2])===row.body.length&&row.body.slice(cursor).trim())textBlock=true;
+        }
+        const valid=text?textBlock:
+          voice?Number(voice[1])<segmentsOf(row).filter(s=>s.kind==='voice').length:
+          blockKey==='photo:0'&&!!row.photo;
+        if(start!==0||end!==0||!valid)fail(400,'内容块留言目标无效');
       }else if(start<0||end<start||end===start&&!(start===0&&hasVoice)||end>row.body.length)fail(400,'原文位置无效');
       const {audio,seconds}=audioFields(data);
       if(typeof body!=='string'||body.length>4000||!body.trim()&&!audio)fail(400,'先写内容或录一段语音');
       const text=body.trim(),stamp=requestStamp(data);
       db.exec('BEGIN IMMEDIATE');
       try{
-        const existing=data.clientId?db.prepare('SELECT * FROM notes WHERE entry=? AND start=? AND end=? AND target=? AND photo_at IS ? AND author=? AND stamp=? AND body=?').get(entry,start,end,target,photoAt,who,stamp,text):null;
+        const existing=data.clientId?db.prepare('SELECT * FROM notes WHERE entry=? AND start=? AND end=? AND target=? AND photo_at IS ? AND block_key IS ? AND author=? AND stamp=? AND body=?').get(entry,start,end,target,photoAt,blockKey,who,stamp,text):null;
         if(existing){db.exec('COMMIT');return json(res,200,{note:existing})}
-        const created=db.prepare('INSERT INTO notes(entry,start,end,target,photo_at,author,stamp,body,audio,audio_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)').run(entry,start,end,target,photoAt,who,stamp,text,audio,seconds);
+        const created=db.prepare('INSERT INTO notes(entry,start,end,target,photo_at,block_key,author,stamp,body,audio,audio_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(entry,start,end,target,photoAt,blockKey,who,stamp,text,audio,seconds);
         const note=db.prepare('SELECT * FROM notes WHERE id=?').get(created.lastInsertRowid);
         db.exec('COMMIT');return json(res,201,{note});
       }catch(error){db.exec('ROLLBACK');throw error}
