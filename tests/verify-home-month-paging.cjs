@@ -51,7 +51,7 @@ class CDP{
     `);
     assert.equal(initial.months,3,'首页初始只显示最近 3 个月');
     assert.equal(initial.more,true,'应显示加载更早日期入口');
-    assert.ok(initial.unread>0,'日期行应只用红色数字提示未读');
+    assert.equal(initial.unread,0,'日期归档不显示已读状态');
     const expanded=await cdp.eval(`
       document.querySelector('#home [data-action=moreDates]').click();
       for(let i=0;i<60&&document.querySelector('#home [data-action=moreDates]');i++)await new Promise(r=>setTimeout(r,100));

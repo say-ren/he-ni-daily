@@ -15,4 +15,4 @@
 
 执行顺序要点：在会覆盖 `validate_note_range()` 的迁移里，`block-notes.sql` 必须最后执行；若之后重跑 `photo-notes.sql` 或 `entry-segments.sql`，须再重跑 `block-notes.sql` 恢复块留言校验。`note-unread.sql` 不覆盖该函数，可在其后执行。`entry-segments.sql` 与 `voice-cleanup.sql` 创建同名同义的 `cleanup_voices` 策略，先 drop 再 create，重复执行结果一致。
 
-现有线上项目已执行 1–4，以及第 6 步 `entry-segments.sql`（2026-12-23 由用户在 Supabase SQL Editor 执行成功，并确认多段语音校验函数已支持片段）。第 7 步 `block-notes.sql` 已由用户在 SQL Editor 执行并提供成功截图。第 8 步 `note-unread.sql` 尚未执行，本地预览的未读功能不代表线上已启用。第 5 步两份增量迁移是否已在生产库执行，以线上实际列与策略为准；若日后重跑 `photo-notes.sql`，需再重跑 `entry-segments.sql` 和 `block-notes.sql` 恢复兼容函数。不要在生产库直接重跑 `schema.sql`。修改数据库结构前，先检查现有约束、策略与数据，准备增量迁移并验证两个授权账户及未授权账户的权限。
+现有线上项目已执行 1–4，以及第 6 步 `entry-segments.sql`（2026-12-23 由用户在 Supabase SQL Editor 执行成功，并确认多段语音校验函数已支持片段）。第 7 步 `block-notes.sql` 与第 8 步 `note-unread.sql` 已由用户在 SQL Editor 执行并提供成功截图。当前界面改用按发生日期汇总动态，不显示或写回已读状态；已加的 `seen_at` 列保留，不影响原文和留言。第 5 步两份增量迁移是否已在生产库执行，以线上实际列与策略为准；若日后重跑 `photo-notes.sql`，需再重跑 `entry-segments.sql` 和 `block-notes.sql` 恢复兼容函数。不要在生产库直接重跑 `schema.sql`。修改数据库结构前，先检查现有约束、策略与数据，准备增量迁移并验证两个授权账户及未授权账户的权限。

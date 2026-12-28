@@ -15,7 +15,7 @@ async function api(path,data,progress){
   return result;
 }
 function show(id){window.voicePlayer?.pauseAll();if(id!=='thread')window.diaryVoice?.leave();if(id!=='compose'&&$('compose')&&!$('compose').hidden&&activeCompose)activeCompose.persist().catch(()=>{});applyAppearance();for(const id of ['reader','datePage'])if($(id))$(id).inert=false;for(const panel of app.children)panel.hidden=panel.id!==id;$(id).classList.remove('enter');void $(id).offsetWidth;$(id).classList.add('enter')}
-function page(id,html){window.voicePlayer?.pauseAll();let panel=$(id);if(!panel){panel=document.createElement('section');panel.id=id;app.append(panel)}panel.innerHTML=html+(me&&['home','datePage','reader','compose','settings'].includes(id)?bottomNav(id):'');show(id)}
+function page(id,html){window.voicePlayer?.pauseAll();let panel=$(id);if(!panel){panel=document.createElement('section');panel.id=id;app.append(panel)}panel.innerHTML=html+(me&&['home','activityPage','datePage','reader','compose','settings'].includes(id)?bottomNav(id):'');show(id)}
 const icon=name=>window.diaryUI.icon(name);
 const button=(label,action,primary=false)=>'<button data-action="'+action+'" class="'+(primary?'primary':'')+'">'+(label.startsWith('‹ ')?icon('back')+label.slice(2):label)+'</button>';
 const header=(left,title,right='')=>'<header>'+left+'<b>'+title+'</b>'+right+'</header>';
@@ -60,7 +60,7 @@ function login(message=''){
   page('login','<form class="login"><div class="login-mark">'+icon('book')+'</div><h1>和你</h1><p>两个人的日记</p>'+(message?'<p role="status">'+esc(message)+'</p>':'')+'<label>账户<select id="account"><option>练习</option><option>茜茜</option></select></label><label>密码<input id="password" type="password" required autocomplete="current-password"></label><button class="primary">登录</button></form>');
   app.querySelector('form').onsubmit=async ev=>{ev.preventDefault();try{await api('/login',{id:$('account').value,password:$('password').value});app.replaceChildren();await home()}catch(err){notify(err.message)}};
 }
-let homeSnapshot='',archive=[],dayCache=new Map(),visibleMonths=3;
+let homeSnapshot='',archive=[],dayCache=new Map(),visibleMonths=3,activityCache=[];
 const dayBounds=stamp=>{const d=new Date(stamp),start=new Date(d.getFullYear(),d.getMonth(),d.getDate());return [start.toISOString(),new Date(start.getTime()+86400000).toISOString()]};
 const boundsQuery=stamp=>{const [from,to]=dayBounds(stamp);return '?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to)};
 const replyDrafts=new Map();
@@ -127,7 +127,7 @@ async function home(background=false){
   photoNotesReady=feed.photoNotesReady===true;
   blockNotesReady=feed.blockNotesReady===true;
   segmentsReady=feed.segmentsReady===true;
-  unreadReady=feed.unreadReady===true;
+  unreadReady=false; // 互动按发生时间展示，不维护已读提示。
   let turn=me;
   if(feed.first){const f=JSON.parse(feed.first);const serial=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate());turn=(serial(new Date())-serial(new Date(f.stamp)))/86400000%2===0?f.author:(f.author==='A'?'B':'A')}
   const old=$('home'),top=old?.querySelector('.scroll')?.scrollTop||0;
@@ -140,20 +140,43 @@ async function home(background=false){
   const visibleMonthsList=[...months].slice(0,visibleMonths);
   const visible=dateItems.filter(v=>visibleMonthsList.includes(monthOf(v.stamp)));
   let month='';
-  // 首页日期行只报未读总数，具体来源留到当天列表。
-  const unread=new Map((feed.unread||[]).map(v=>[v.date,v.count]));
+  const activity=new Map((feed.activity||[]).map(v=>[v.date,v]));
+  const other=nameOf(me==='A'?'B':'A');
+  activityCache=feed.activityItems||[];
+  const todayKey=dateKeyOf(new Date()),todayItems=activityCache.filter(v=>dateKeyOf(v.stamp)===todayKey);
+  const written=todayItems.filter(v=>v.kind==='entry').length,replied=todayItems.length-written;
+  const todaySummary=written||replied?other+'写下 '+written+' 篇 · 留言 '+replied+' 条':'今天还没有新记录';
+  const activityPanel='<button class="activity-panel" data-action="activityOpen"><span><b>今日动态</b><small>'+esc(todaySummary)+'</small></span><span class="activity-open">去看看 ›</span></button>';
   const days=visible.map(({label,items,stamp})=>{
     const ym=monthOf(stamp);
     const title=ym===month?'':'<h3 class="month">'+ym+'</h3>';month=ym;
     const weekday=stamp.toLocaleDateString('zh-CN',{weekday:'long'});
-    const pending=unread.get(dateKeyOf(stamp))||0;
-    const badge=pending?'<span class="unread-count" aria-label="'+pending+' 项未读">'+(pending>99?'99+':pending)+'</span>':'';
-    return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span class="date-main">'+weekday+'</span>'+badge+'<i aria-hidden="true">›</i></button>'
+    const act=activity.get(dateKeyOf(stamp));
+    const parts=[];if(act?.entries)parts.push(other+'写下 '+act.entries+' 篇');if(act?.notes)parts.push('留言 '+act.notes+' 条');
+    const summary=parts.length?'<small class="date-activity">'+esc(parts.join(' · '))+'</small>':'';
+    return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span class="date-main">'+weekday+'</span>'+summary+'<i aria-hidden="true">›</i></button>'
   }).join('');
   const more=dateItems.length>visible.length?'<button class="date-more" data-action="moreDates">加载更早的日期</button>':'';
-  page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div><div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+more+'</div>');
+  page('home',header('','和你','<small class="account-name">'+nameOf(me)+'</small>')+'<div class="scroll home-scroll"><div class="home-title"><h2>日记</h2><span>今天轮到'+nameOf(turn)+'写</span></div>'+activityPanel+'<div class="archive-head"><b>日期归档</b></div>'+ (days||'<p class="empty">还没有写过内容</p>')+more+'</div>');
   const sc=$('home').querySelector('.scroll');
   sc.scrollTop=top;
+}
+function activityPage(){
+  const grouped=new Map();
+  const other=nameOf(me==='A'?'B':'A');
+  for(const item of activityCache){const key=dateKeyOf(item.stamp);if(!grouped.has(key))grouped.set(key,[]);grouped.get(key).push(item)}
+  const today=dateKeyOf(new Date());
+  const days=[...grouped].map(([key,items])=>{
+    const stamp=new Date(items[0].stamp);
+    const title=key===today?'今天':stamp.toLocaleDateString('zh-CN',{
+      ...(stamp.getFullYear()===new Date().getFullYear()?{}:{year:'numeric'}),month:'long',day:'numeric'
+    });
+    const entries=items.filter(v=>v.kind==='entry').length,notes=items.length-entries;
+    const counts=[entries?'写下 '+entries+' 篇':'',notes?'留言 '+notes+' 条':''].filter(Boolean).join(' · ');
+    return '<div class="activity-day"><div class="activity-day-head"><h2>'+esc(title)+'</h2><span>'+counts+'</span></div>'+
+      items.map(v=>'<button class="activity-event" data-action="activity:'+v.kind+':'+v.id+':'+v.entry+'"><time>'+clock(v.stamp)+'</time><span>'+other+' '+(v.kind==='entry'?'写下一篇日记':'留下一条留言')+'</span><i aria-hidden="true">›</i></button>').join('')+'</div>'
+  }).join('');
+  page('activityPage',header(button('‹ 日记','home'),'动态')+'<div class="scroll activity-page-body">'+(days||'<p class="empty">还没有动态</p>')+'</div>');
 }
 let readerParent='home';
 async function openDate(id){
@@ -187,8 +210,7 @@ async function openDate(id){
       return gap+'<div class="content-block voice-block"><div class="entry-audio" data-entry="'+v.id+'" data-index="'+b.index+'"></div></div>';
     }).join('');
     const expand=folded?'<button class="expand-copy" data-action="dayRead:'+v.id+'">读完整篇 ›</button>':'';
-    const pending=(v.unread_count||0)+(v.entry_unread?1:0);
-    const badge=pending?'<span class="unread-count entry-unread-count" aria-label="'+pending+' 项未读">'+(pending>99?'99+':pending)+'</span>':'';
+    const badge='';
     const replies=v.reply_count?'<button class="entry-replies" data-action="dayRead:'+v.id+'" aria-label="打开原文，共 '+v.reply_count+' 条留言">'+v.reply_count+' 条留言 ›</button>':'';
     return '<article class="timeline-entry" data-entry="'+v.id+'"><button class="timeline-meta" data-action="dayRead:'+v.id+'"><span class="timeline-author">'+nameOf(v.author)+'</span><span class="timeline-meta-end"><time>'+clock(v.stamp)+'</time>'+badge+'</span></button><div class="timeline-card"><div class="timeline-blocks">'+body+'</div>'+(expand||replies?'<div class="timeline-tail">'+expand+replies+'</div>':'')+'</div></article>';
   }).join('');
@@ -404,9 +426,8 @@ async function read(id){
   const actions=(record.body?button('给选中的话留言','selection'):hasVoice&&!blockNotesReady?button('给这段语音留言','entryReply'):'')+
     (legacyCount?button('整篇留言 · '+legacyCount,'legacyThread'):'');
   const controls=actions?'<footer>'+actions+'</footer>':'';
-  page('reader',header(button(readerParent==='datePage'?'‹ 当天':'‹ 首页','readerBack'),'原文')+'<div class="scroll"><div class="intro">'+day(record.stamp)+' '+clock(record.stamp)+' · '+nameOf(record.author)+'</div>'+content+paging+'</div>'+controls);
+  page('reader',header(button(readerParent==='datePage'?'‹ 当天':readerParent==='activityPage'?'‹ 动态':'‹ 首页','readerBack'),'原文')+'<div class="scroll"><div class="intro">'+day(record.stamp)+' '+clock(record.stamp)+' · '+nameOf(record.author)+'</div>'+content+paging+'</div>'+controls);
   updateMarks();
-  markEntrySeen();
   return true;
 }
 async function markEntrySeen(){
@@ -737,6 +758,17 @@ async function act(action,source){
       source.setAttribute('aria-expanded',String(!expanded));source.textContent=expanded?'展开':'收起';return;
     }
     case 'moreDates':visibleMonths+=3;return home();
+    case 'activityOpen':return activityPage();
+    case 'activity':{
+      readerParent='activityPage';await read(Number(z));
+      if(x==='note'){
+        const note=notes.find(v=>v.id===Number(y));
+        if(note){if(note.target==='photo')thread(0,0,true);
+          else if(note.target==='block')thread(0,0,false,note.block_key);
+          else thread(note.start,note.end)}
+      }
+      return;
+    }
     case 'settings':return settings();
     case 'home':return home();
     case 'exportPdf':return exportPdf();
@@ -750,7 +782,7 @@ async function act(action,source){
     case 'publish':return saveAction('compose','composeFeedback',progress=>activeCompose.publish(progress));
     case 'date':return openDate(Number(x));
     case 'dayRead':readerParent='datePage';return read(Number(x));
-    case 'readerBack':return readerParent==='datePage'?show('datePage'):home();
+    case 'readerBack':return readerParent==='datePage'?show('datePage'):readerParent==='activityPage'?show('activityPage'):home();
     case 'adjacent':return read(Number(x));
     case 'read':readerParent='home';return read(Number(x));
     case 'bubble':return thread(Number(x),Number(y));

@@ -24,7 +24,7 @@ const fakeFetch=async input=>{
   if(target.includes('select=audio_path,audio_seconds&limit=0'))return jsonResponse(200,[]);
   if(target.includes('select=seen_at&limit=0'))return jsonResponse(400,{code:'42703',message:'column seen_at does not exist'});
   if(target.includes('/rest/v1/entries?')){
-    if(target.includes('select=id,stamp'))return jsonResponse(200,entries.map(({id,stamp})=>({id,stamp})));
+    if(target.includes('select=id,stamp'))return jsonResponse(200,entries.filter(e=>!target.includes('author=eq.A')||e.author==='A').map(({id,stamp})=>({id,stamp})));
     if(target.includes('author=eq.A'))return jsonResponse(200,entries.filter(e=>e.author==='A'&&e.id===1));
     if(target.includes('id=eq.1'))return jsonResponse(200,[entries[0]]);
     if(target.includes('stamp=gte.'))return jsonResponse(200,entries.filter(e=>e.id===1||e.id===2).sort((a,b)=>Date.parse(b.stamp)-Date.parse(a.stamp)));
@@ -32,6 +32,7 @@ const fakeFetch=async input=>{
   }
   if(target.includes('/rest/v1/additions?'))return jsonResponse(200,[]);
   if(target.includes('/rest/v1/notes?')){
+    if(target.includes('select=id,entry,stamp'))return jsonResponse(200,notes.filter(n=>!target.includes('author=eq.A')||n.author==='A').map(({id,entry,stamp})=>({id,entry,stamp})));
     if(target.includes('select=entry'))return jsonResponse(200,notes.map(({entry})=>({entry})));
     if(target.includes('author=eq.A'))return jsonResponse(200,notes.filter(n=>n.author==='A').reverse());
     if(target.includes('entry=eq.1'))return jsonResponse(200,notes.filter(n=>n.entry===1));
@@ -61,9 +62,10 @@ vm.runInContext(fs.readFileSync(path.join(root,'site','cloud.js'),'utf8'),sandbo
   assert.equal(today.notes,2,'对方当天回复数按日统计');
   assert.equal(earlier.notes,1,'不同日期的回复数分别计数');
   assert.ok(calls.some(u=>u.includes('entries?select=id,stamp')),'首页应查紧凑归档');
-  assert.ok(calls.some(u=>u.includes('/rest/v1/entries?')&&u.includes('select=stamp&author=eq.A')),'应查对方按日写作数');
-  assert.ok(calls.some(u=>u.includes('/rest/v1/notes?')&&u.includes('select=stamp&author=eq.A')),'应查对方按日回复数');
-  assert.equal(calls.filter(u=>u.includes('author=eq.A')&&u.includes('select=stamp')).length,2,'统计查询不得重复');
+  assert.ok(calls.some(u=>u.includes('/rest/v1/entries?')&&u.includes('select=id,stamp&author=eq.A')),'应查对方写作时间');
+  assert.ok(calls.some(u=>u.includes('/rest/v1/notes?')&&u.includes('select=id,entry,stamp&author=eq.A')),'应查对方留言时间与原文归属');
+  assert.equal(feed.activityItems.length,5,'动态应包含对方写作和留言');
+  assert.ok(feed.activityItems.every(v=>v.body===undefined),'动态列表不得拉取正文');
   assert.ok(!calls.some(u=>u.includes('/rest/v1/entries?')&&u.includes('select=*')),'首页不得拉取全量正文');
   assert.ok(!calls.some(u=>/[?&]limit=1(?:&|$)/.test(u)),'首页不再查询对方最近一条');
   assert.ok(!calls.some(u=>/[?&]limit=60(?:&|$)/.test(u)),'首页不再限量拉取最近回复');

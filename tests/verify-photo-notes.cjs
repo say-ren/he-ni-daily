@@ -24,7 +24,7 @@ async function verifyCloud(){
       {id:10,entry:1,author:'B',start:0,end:0,target:'photo',photo_at:3,body:'这张照片拍得真好',stamp,audio_path:null,entries:{body:'正文',stamp,photo_at:3}},
       {id:11,entry:1,author:'B',start:0,end:0,target:'photo',photo_at:3,body:'重复回应',stamp,audio_path:null,entries:{body:'正文',stamp,photo_at:3}}
     ]);
-    if(target.includes('/rest/v1/notes?')&&target.includes('select=stamp&author='))return jsonResponse(200,[]);
+    if(target.includes('/rest/v1/notes?')&&target.includes('select=id,entry,stamp&author='))return jsonResponse(200,[]);
     if(target.includes('/rest/v1/notes?')&&target.includes('stamp=eq.'))return jsonResponse(200,inserted);
     if(target.endsWith('/rest/v1/notes')&&options.method==='POST'){
       const row=JSON.parse(options.body);inserted.push({id:20,...row});return jsonResponse(201,[{id:20,...row}]);
@@ -41,7 +41,7 @@ async function verifyCloud(){
   assert.equal(feed.recent,undefined,'首页不应再生成旧最近回复卡片数据');
   assert.equal(feed.latest,undefined,'首页不应再生成旧最近日记卡片数据');
   assert.ok(!calls.some(c=>c.url.includes('entries(body,stamp,photo_at)')),'首页不再查询最近回复的关联正文');
-  assert.ok(calls.some(c=>c.url.includes('select=stamp&author=eq.B')),'按日回复数仍按对方作者统计');
+  assert.ok(calls.some(c=>c.url.includes('select=id,entry,stamp&author=eq.B')),'按日回复数仍按对方作者统计');
   const clientId='11111111-1111-1111-1111-111111111111',meta={clientId,stamp};
   await sandbox.window.cloudApi('/notes',{entry:1,start:0,end:0,target:'photo',photo_at:3,body:'云端照片回应',...meta});
   assert.equal(inserted.length,1,'云端照片回应应写入显式目标字段');
@@ -113,10 +113,9 @@ async function verifyBrowser(){
     assert.equal(textNote.status,201,'正文选区批注仍应正常');
     assert.equal(textNote.body.note.photo_at,null);
     const feedA=await api('/entries',null,cookieA),feedB=await api('/entries',null,cookieB);
-    const day=new Date(meta.stamp).toLocaleDateString('sv-SE');
-    const noteCount=(feed,d)=>feed.body.activity.find(v=>v.date===d)?.notes??0;
-    assert.equal(noteCount(feedA,day),noteCount(feedBeforeA,day)+2,'B 的照片回应与文字批注计入 A 的对方按日回复数');
-    assert.equal(noteCount(feedB,day),noteCount(feedBeforeB,day),'B 自己的回应不计入 B 的对方按日回复数');
+    const noteCount=feed=>feed.body.activity.reduce((sum,v)=>sum+v.notes,0);
+    assert.equal(noteCount(feedA),noteCount(feedBeforeA)+2,'B 的照片回应与文字批注计入原文日期的回复数');
+    assert.equal(noteCount(feedB),noteCount(feedBeforeB),'B 自己的回应不计入 B 的对方回复数');
     const exportData=await api('/export',null,cookieA);
     assert.ok(exportData.body.notes.some(n=>n.target==='photo'&&n.body==='照片里的橘子真好看'),'JSON 完整备份应包含照片回应目标');
 

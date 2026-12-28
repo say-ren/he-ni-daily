@@ -108,8 +108,16 @@ function activityOf(who){
     const value=byDate.get(key)||{date:key,entries:0,notes:0};value[field]++;byDate.set(key,value);
   }};
   bump(db.prepare('SELECT stamp FROM entries WHERE author=?').all(other),'entries');
-  bump(db.prepare('SELECT stamp FROM notes WHERE author=?').all(other),'notes');
+  bump(db.prepare('SELECT entries.stamp FROM notes JOIN entries ON entries.id=notes.entry WHERE notes.author=?').all(other),'notes');
   return [...byDate.values()];
+}
+function activityItemsOf(who){
+  const other=who==='A'?'B':'A';
+  const entries=db.prepare('SELECT id,stamp FROM entries WHERE author=? ORDER BY stamp DESC,id DESC').all(other)
+    .map(v=>({kind:'entry',id:v.id,entry:v.id,stamp:v.stamp}));
+  const notes=db.prepare('SELECT id,entry,stamp FROM notes WHERE author=? ORDER BY stamp DESC,id DESC').all(other)
+    .map(v=>({kind:'note',id:v.id,entry:v.entry,stamp:v.stamp}));
+  return [...entries,...notes].sort((a,b)=>Date.parse(b.stamp)-Date.parse(a.stamp)||b.id-a.id);
 }
 function threadsOf(id){
   return db.prepare('SELECT start,end,target,photo_at,block_key,count(*) AS count FROM notes WHERE entry=? GROUP BY start,end,target,photo_at,block_key').all(id)
@@ -156,7 +164,7 @@ const server=http.createServer(async(req,res)=>{
         const date=dateKey(row.stamp);unreadByDate.set(date,(unreadByDate.get(date)||0)+1);
       }
       return json(res,200,{who,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,blockNotesReady:true,segmentsReady:true,
-        unreadReady:true,unread:[...unreadByDate].map(([date,count])=>({date,count})),activity:activityOf(who),
+        unreadReady:true,unread:[...unreadByDate].map(([date,count])=>({date,count})),activity:activityOf(who),activityItems:activityItemsOf(who),
         first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
         archive:db.prepare('SELECT id,stamp FROM entries ORDER BY stamp DESC,id DESC').all()});
     }

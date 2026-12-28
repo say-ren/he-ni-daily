@@ -110,9 +110,10 @@ async function verifyCloud(){
     const target=typeof input==='string'?input:input.url;calls.push({url:target,method:options.method,body:options.body});
     if(target.includes('/rest/v1/members?'))return jsonResponse(200,[{slot:'A'}]);
     if(target.includes('&limit=0'))return jsonResponse(200,[]);
-    if(target.includes('/rest/v1/notes?'))return jsonResponse(200,[{stamp:'2026-12-23T03:00:00+08:00'}]);
+    if(target.includes('/rest/v1/notes?'))return jsonResponse(200,[{id:3,entry:1,stamp:'2026-12-23T03:00:00+08:00'}]);
     if(target.includes('/rest/v1/entries?')){
-      if(target.includes('select=id,stamp'))return jsonResponse(200,[{id:1,stamp:sample}]);
+      if(target.includes('select=id,stamp&author=eq.B'))return jsonResponse(200,[{id:1,stamp:sample},{id:2,stamp:'2026-12-23T01:00:00.000Z'}]);
+      if(target.includes('select=id,stamp'))return jsonResponse(200,[{id:1,stamp:sample},{id:2,stamp:'2026-12-23T01:00:00.000Z'}]);
       if(target.includes('select=stamp'))return jsonResponse(200,[{stamp:'2026-12-22T18:00:00.000Z'},{stamp:'2026-12-23T01:00:00.000Z'}]);
       return jsonResponse(200,[]);
     }
@@ -125,8 +126,9 @@ async function verifyCloud(){
   const feed=await sandbox.window.cloudApi('/entries');
   assert.equal(feed.seenReady,undefined);assert.equal(feed.seenAt,undefined);
   assert.equal(feed.recent,undefined);assert.equal(feed.latest,undefined);
-  assert.ok(calls.some(c=>c.url.includes('/rest/v1/entries?')&&c.url.includes('select=stamp&author=eq.B')),'应查对方按日写作数');
-  assert.ok(calls.some(c=>c.url.includes('/rest/v1/notes?')&&c.url.includes('select=stamp&author=eq.B')),'回复数应单独查对方');
+  assert.ok(calls.some(c=>c.url.includes('/rest/v1/entries?')&&c.url.includes('select=id,stamp&author=eq.B')),'应查对方写作时间');
+  assert.ok(calls.some(c=>c.url.includes('/rest/v1/notes?')&&c.url.includes('select=id,entry,stamp&author=eq.B')),'应查对方留言时间与原文归属');
+  assert.equal(feed.activityItems.length,3,'动态列表应包含写作与留言');
   assert.equal(feed.activity.reduce((n,v)=>n+v.notes,0),1,'回复按日聚合');
   assert.equal(feed.activity.reduce((n,v)=>n+v.entries,0),2,'日记按日聚合');
   assert.ok(calls.filter(c=>c.url.includes('/rest/v1/members?')).every(c=>c.url.includes('select=slot')),'members 只用于确定自己的 slot');
@@ -190,8 +192,9 @@ async function verifyBrowser(ctx){
   assert.equal(home.latest,false,'首页不得有最近日记卡片');
   assert.equal(home.replies,false,'首页不得有最近回复卡片');
   assert.ok(home.dates>0,'日期归档为唯一主入口');
-  assert.ok(home.badges.length>0,'有新内容的日期应出现数字红点');
+  assert.equal(home.badges.length,0,'日期归档不显示已读红点');
   assert.equal(home.summaries,0,'首页日期行不提前解释未读来源');
+  assert.ok(await cdp.eval(`return !!document.querySelector('#home [data-action=activityOpen]')`),'首页应有今日动态入口');
   assert.equal(home.overflow,0,'首页 390px 无横向溢出');
   // ≤360px 窄屏：数字红点固定在日期行右上角，不与箭头重叠。
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
@@ -201,7 +204,7 @@ async function verifyBrowser(ctx){
       return {topRight:dot.top>=row.top&&dot.top<row.top+22&&dot.right<=row.right+1}});
     const overflow=document.documentElement.scrollWidth-window.innerWidth;
     return {rows,overflow};`);
-  assert.ok(scaled.rows.every(r=>r.topRight),'360px 日期未读数应在右上角');
+  assert.equal(scaled.rows.length,0,'360px 日期行不显示未读数');
   assert.equal(scaled.overflow,0,'360px 放大字体无横向溢出');
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
 

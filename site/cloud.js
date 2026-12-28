@@ -106,10 +106,12 @@ window.cloudApi = (() => {
     .map(({kind,position,index,audio_seconds})=>({kind,position,index,audio_seconds}));
   // 日期键按设备本地日历日生成，与前端 day() 使用同一时区口径。
   const dateKey=stamp=>{const d=new Date(stamp);return Number.isNaN(Date.parse(stamp))?null:d.toLocaleDateString('sv-SE')};
-  function activityOf(entries,notes){
+  function activityOf(entries,notes,archive){
     const byDate=new Map();
     const bump=(rows,field)=>{for(const row of rows){const key=dateKey(row.stamp);if(!key)continue;const value=byDate.get(key)||{date:key,entries:0,notes:0};value[field]++;byDate.set(key,value)}};
-    bump(entries,'entries');bump(notes,'notes');
+    bump(entries,'entries');
+    const entryDates=new Map(archive.map(row=>[row.id,row.stamp]));
+    bump(notes.map(row=>({stamp:entryDates.get(row.entry)})).filter(row=>row.stamp),'notes');
     return [...byDate.values()];
   }
   // 日期时间线的有序预览块：文字按片段位置切片后各自做 100 字摘要，换行不拆块。
@@ -275,8 +277,8 @@ window.cloudApi = (() => {
       // 常驻按日对方数：只统计另一个账户，不维护任何查看时间戳或逐条已读状态。
       const [archive,otherEntries,otherNotes,unreadNotes,unreadEntries]=await Promise.all([
         table('entries','select=id,stamp&order=stamp.desc,id.desc'),
-        table('entries','select=stamp&author=eq.'+other),
-        table('notes','select=stamp&author=eq.'+other),
+        table('entries','select=id,stamp&author=eq.'+other),
+        table('notes','select=id,entry,stamp&author=eq.'+other),
         unreadReady?table('notes','select=entry&author=eq.'+other+'&seen_at=is.null'):Promise.resolve([]),
         unreadReady?table('entries','select=stamp&author=eq.'+other+'&seen_at=is.null'):Promise.resolve([])
       ]);
@@ -285,7 +287,10 @@ window.cloudApi = (() => {
       for(const entry of unreadEntries){const date=dateKey(entry.stamp);if(date)unreadByDate.set(date,(unreadByDate.get(date)||0)+1)}
       return {
         who, voiceReady, entryVoiceReady, photoNotesReady, blockNotesReady, segmentsReady, unreadReady,
-        unread:[...unreadByDate].map(([date,count])=>({date,count})),activity:activityOf(otherEntries,otherNotes),
+        unread:[...unreadByDate].map(([date,count])=>({date,count})),activity:activityOf(otherEntries,otherNotes,archive),
+        activityItems:[...otherEntries.map(v=>({kind:'entry',id:v.id,entry:v.id,stamp:v.stamp})),
+          ...otherNotes.map(v=>({kind:'note',id:v.id,entry:v.entry,stamp:v.stamp}))]
+          .sort((a,b)=>Date.parse(b.stamp)-Date.parse(a.stamp)||b.id-a.id),
         first: JSON.stringify({ stamp: '2026-11-21T00:00:00+08:00', author: 'A' }),
         archive
       };

@@ -132,13 +132,13 @@ async function main(){
       markHeight:reader.querySelector('.block-note-mark').getBoundingClientRect().height};`);
   assert.deepEqual(ui.order,['text','voice','photo','text','voice']);
   assert.deepEqual(ui.marks,keys.map(k=>'blockThread:'+k));
-  assert.equal(ui.photoUnread,true);assert.equal(ui.ownVoiceUnread,false,'自己写的留言不应标未读');
+  assert.equal(ui.photoUnread,false);assert.equal(ui.ownVoiceUnread,false,'动态页不使用已读状态');
   assert.match(ui.shown,/第 4 处/);assert.doesNotMatch(ui.shown,/第 1 处|旧语音留言/);
   assert.match(ui.legacy.text,/旧语音留言/);assert.equal(ui.legacy.composer,true,'旧留言仍可接着写');
   assert.equal(ui.whole,true,'结束在换行处的旧留言仍可从原文进入');
   assert.equal(ui.hasOverview,false,'不再保留重复的全部留言入口');
   assert.equal(ui.after,ui.before,'收起后应回到原文位置');assert.ok(ui.overflow<=0,'手机不应横向溢出');assert.ok(ui.markHeight<=32,'留言标识应紧凑');
-  assert.equal((await call('/date/'+id,undefined,b)).body.entries.find(v=>v.id===id).entry_unread,false,'打开原文后才清新日记提示');
+  assert.equal((await call('/date/'+id,undefined,b)).body.entries.find(v=>v.id===id).entry_unread,true,'打开原文不写回已读状态');
   const dateJump=await evaluate(`await act('date:${id}');
     const day=document.querySelector('#datePage'),scroll=day.querySelector('.scroll');scroll.scrollTop=80;const before=scroll.scrollTop;
     const beforeUnread=day.querySelector('.entry-unread-count')?.textContent;
@@ -156,16 +156,15 @@ async function main(){
     return {beforeUnread,readerOpen,threadClosed,stillUnread,reply,photo,afterUnread,backToDate:!day.hidden,kept:scroll.scrollTop===before};`);
   assert.match(dateJump.reply,/对方最新照片留言/);
   assert.deepEqual({beforeUnread:dateJump.beforeUnread,readerOpen:dateJump.readerOpen,threadClosed:dateJump.threadClosed,stillUnread:dateJump.stillUnread,photo:dateJump.photo,afterUnread:dateJump.afterUnread,backToDate:dateJump.backToDate,kept:dateJump.kept},
-    {beforeUnread:'3',readerOpen:true,threadClosed:true,stillUnread:true,photo:true,afterUnread:'2',backToDate:true,kept:true},'当天列表在每篇旁提示未读；打开具体对话才清除这一处');
+    {beforeUnread:undefined,readerOpen:true,threadClosed:true,stillUnread:false,photo:true,afterUnread:undefined,backToDate:true,kept:true},'当天列表不显示已读状态，仍能进入对应对话并返回原位');
   const bSecondDevice=await login('茜茜');
   const secondFeed=(await call('/entries',undefined,bSecondDevice)).body;
-  assert.equal(secondFeed.unread.find(v=>v.date==='2026-12-24')?.count,2,'另一设备应读到同一账户的未读状态');
-  assert.equal((await call('/date/'+id,undefined,bSecondDevice)).body.entries.find(v=>v.id===id).entry_unread,false,'打开原文后另一设备也应看到日记已读');
-  assert.equal((await call('/notes/seen',{ids:[incoming.body.note.id]},bSecondDevice)).body.seen,0,'重复标记应保持幂等');
+  assert.equal(secondFeed.unread.find(v=>v.date==='2026-12-24')?.count,5,'查看原文与留言不会写回已读状态');
+  assert.equal((await call('/date/'+id,undefined,bSecondDevice)).body.entries.find(v=>v.id===id).entry_unread,true,'另一设备不依赖查看状态');
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:2,mobile:true});
   const narrow=await evaluate(`await home();return {badge:document.querySelector('#home .date-link .unread-count')?.textContent,
     overflow:document.documentElement.scrollWidth-innerWidth};`);
-  assert.equal(narrow.badge,'2');assert.ok(narrow.overflow<=0,'320px 未读提示不应造成横向溢出');
+  assert.equal(narrow.badge,undefined);assert.ok(narrow.overflow<=0,'320px 日期归档不应横向溢出');
   await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
   if(process.env.BLOCK_NOTES_CAPTURE){
     const folder=process.env.BLOCK_NOTES_CAPTURE;fs.mkdirSync(folder,{recursive:true});
