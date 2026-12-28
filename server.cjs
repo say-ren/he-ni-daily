@@ -30,6 +30,10 @@ if(!db.prepare('PRAGMA table_info(notes)').all().some(c=>c.name==='seen_at')){
   db.exec('ALTER TABLE notes ADD COLUMN seen_at TEXT');
   db.exec('UPDATE notes SET seen_at=stamp');
 }
+if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name==='seen_at')){
+  db.exec('ALTER TABLE entries ADD COLUMN seen_at TEXT');
+  db.exec('UPDATE entries SET seen_at=stamp');
+}
 for(const [column,type] of [['audio','TEXT'],['audio_seconds','INTEGER']])if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name===column))db.exec('ALTER TABLE entries ADD COLUMN '+column+' '+type);
 // 多段语音片段：按创作顺序排列，position 仍是正文的 UTF-16 偏移（与照片、批注同口径）。
 if(!db.prepare('PRAGMA table_info(entries)').all().some(c=>c.name==='segments'))db.exec("ALTER TABLE entries ADD COLUMN segments TEXT NOT NULL DEFAULT '[]'");
@@ -148,6 +152,9 @@ const server=http.createServer(async(req,res)=>{
     if(!post && req.method==='GET' && route==='/entries'){
       const unread=db.prepare('SELECT entries.stamp FROM notes JOIN entries ON entries.id=notes.entry WHERE notes.author<>? AND notes.seen_at IS NULL').all(who);
       const unreadByDate=new Map();for(const row of unread){const date=dateKey(row.stamp);unreadByDate.set(date,(unreadByDate.get(date)||0)+1)}
+      for(const row of db.prepare('SELECT stamp FROM entries WHERE author<>? AND seen_at IS NULL').all(who)){
+        const date=dateKey(row.stamp);unreadByDate.set(date,(unreadByDate.get(date)||0)+1);
+      }
       return json(res,200,{who,voiceReady:true,entryVoiceReady:true,photoNotesReady:true,blockNotesReady:true,segmentsReady:true,
         unreadReady:true,unread:[...unreadByDate].map(([date,count])=>({date,count})),activity:activityOf(who),
         first:db.prepare("SELECT value FROM settings WHERE key='first'").get()?.value,
@@ -158,7 +165,7 @@ const server=http.createServer(async(req,res)=>{
       if(!selected)fail(404,'记录不存在');
       const q=new URL(req.url,'http://localhost').searchParams;
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds(selected.stamp);
-      const rows=db.prepare(`SELECT id,author,stamp,body,audio,photo,photo_at,audio_seconds,segments,
+      const rows=db.prepare(`SELECT id,author,stamp,body,audio,photo,photo_at,audio_seconds,segments,seen_at,
         CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN body ELSE substr(body,1,120) END AS preview,
         CASE WHEN length(replace(replace(body,char(13),''),char(10),''))<=100 THEN 0 ELSE 1 END AS preview_truncated,
         (SELECT count(*) FROM notes WHERE entry=entries.id) AS reply_count,
@@ -178,6 +185,7 @@ const server=http.createServer(async(req,res)=>{
         }
         if(cursor<body.length)pushText(body.slice(cursor),cursor,body.length);
         return {...item,audio_seconds:audio_seconds??voice[0]?.audio_seconds??null,
+          entry_unread:item.author!==who&&!item.seen_at,
           preview_truncated:Boolean(preview_truncated),voice_segments:voice,
           segments:ordered.map(({kind,position,index,audio_seconds:seconds})=>({kind,position,index,audio_seconds:seconds})),
           blocks,threads:threadsOf(item.id)};
@@ -223,6 +231,13 @@ const server=http.createServer(async(req,res)=>{
       const {entry,body}=await payload(req);
       if(db.prepare('SELECT author FROM entries WHERE id=?').get(entry)?.author!==who)fail(403,'仅作者可补记');
       db.prepare('INSERT INTO additions(entry,stamp,body) VALUES(?,?,?)').run(entry,new Date().toISOString(),clean(body,50000));return json(res,201,{});
+    }
+    if(post && route==='/entries/seen'){
+      const data=await payload(req);
+      if(!Number.isSafeInteger(data.id)||data.id<1)fail(400,'日记标识无效');
+      const result=db.prepare('UPDATE entries SET seen_at=? WHERE id=? AND author<>? AND seen_at IS NULL')
+        .run(new Date().toISOString(),data.id,who);
+      return json(res,200,{seen:result.changes});
     }
     if(post && route==='/notes/seen'){
       const data=await payload(req),ids=data.ids;

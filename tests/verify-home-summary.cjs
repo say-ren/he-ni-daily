@@ -22,6 +22,7 @@ const fakeFetch=async input=>{
   calls.push(target);
   if(target.includes('/rest/v1/members?'))return jsonResponse(200,[{slot:'B'}]);
   if(target.includes('select=audio_path,audio_seconds&limit=0'))return jsonResponse(200,[]);
+  if(target.includes('select=seen_at&limit=0'))return jsonResponse(400,{code:'42703',message:'column seen_at does not exist'});
   if(target.includes('/rest/v1/entries?')){
     if(target.includes('select=id,stamp'))return jsonResponse(200,entries.map(({id,stamp})=>({id,stamp})));
     if(target.includes('author=eq.A'))return jsonResponse(200,entries.filter(e=>e.author==='A'&&e.id===1));

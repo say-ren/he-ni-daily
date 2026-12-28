@@ -264,19 +264,25 @@ window.cloudApi = (() => {
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
       }
       if(!unreadReady){
-        try{await request('/rest/v1/notes?select=seen_at&limit=0');unreadReady=true}
+        try{
+          await request('/rest/v1/notes?select=seen_at&limit=0');
+          await request('/rest/v1/entries?select=seen_at&limit=0');
+          unreadReady=true;
+        }
         catch(error){if(!['42703','PGRST204'].includes(error.code))throw error}
       }
       // 首页只取紧凑归档与对方按日写作/回复数；日期、全文、对话按需加载。
       // 常驻按日对方数：只统计另一个账户，不维护任何查看时间戳或逐条已读状态。
-      const [archive,otherEntries,otherNotes,unreadNotes]=await Promise.all([
+      const [archive,otherEntries,otherNotes,unreadNotes,unreadEntries]=await Promise.all([
         table('entries','select=id,stamp&order=stamp.desc,id.desc'),
         table('entries','select=stamp&author=eq.'+other),
         table('notes','select=stamp&author=eq.'+other),
-        unreadReady?table('notes','select=entry&author=eq.'+other+'&seen_at=is.null'):Promise.resolve([])
+        unreadReady?table('notes','select=entry&author=eq.'+other+'&seen_at=is.null'):Promise.resolve([]),
+        unreadReady?table('entries','select=stamp&author=eq.'+other+'&seen_at=is.null'):Promise.resolve([])
       ]);
       const entryDates=new Map(archive.map(row=>[row.id,dateKey(row.stamp)])),unreadByDate=new Map();
       for(const note of unreadNotes){const date=entryDates.get(note.entry);if(date)unreadByDate.set(date,(unreadByDate.get(date)||0)+1)}
+      for(const entry of unreadEntries){const date=dateKey(entry.stamp);if(date)unreadByDate.set(date,(unreadByDate.get(date)||0)+1)}
       return {
         who, voiceReady, entryVoiceReady, photoNotesReady, blockNotesReady, segmentsReady, unreadReady,
         unread:[...unreadByDate].map(([date,count])=>({date,count})),activity:activityOf(otherEntries,otherNotes),
@@ -287,7 +293,7 @@ window.cloudApi = (() => {
     if(/^\/date\/\d+$/.test(routeOf(path))){
       const id=Number(routeOf(path).split('/')[2]),q=paramsOf(path);
       const [from,to]=(q.get('from')&&q.get('to'))?[q.get('from'),q.get('to')]:dayBounds((await table('entries','id=eq.'+id+'&select=stamp'))[0]?.stamp);
-      const rows=await table('entries','select=id,author,stamp,body,photo,photo_at,audio_seconds,audio_path'+(segmentsReady?',segments':'')+'&stamp=gte.'+encodeURIComponent(from)+'&stamp=lt.'+encodeURIComponent(to)+'&order=stamp.asc,id.asc');
+      const rows=await table('entries','select=id,author,stamp,body,photo,photo_at,audio_seconds,audio_path'+(segmentsReady?',segments':'')+(unreadReady?',seen_at':'')+'&stamp=gte.'+encodeURIComponent(from)+'&stamp=lt.'+encodeURIComponent(to)+'&order=stamp.asc,id.asc');
       const notes=rows.length?await table('notes','select=entry,start,end,target,photo_at'+(blockNotesReady?',block_key':'')+(unreadReady?',author,seen_at':'')+'&entry=in.('+rows.map(r=>r.id).join(',')+')'):[];
       const threads=threadsOf(notes);
       const counts=new Map();for(const n of notes)counts.set(n.entry,(counts.get(n.entry)||0)+1);
@@ -299,6 +305,7 @@ window.cloudApi = (() => {
         threads:threads.filter(t=>t.entry===item.id),
         photo:item.photo?await photoUrl(item.photo):null,reply_count:(counts.get(item.id)||0),
         unread_count:unreadReady?notes.filter(n=>n.entry===item.id&&n.author!==slot&&!n.seen_at).length:0,
+        entry_unread:unreadReady&&item.author!==slot&&!item.seen_at,
         preview:previewOf(body),preview_truncated:!shortText(body)})))};
     }
     if(/^\/entry-voice\/\d+(?:\/\d+)?$/.test(routeOf(path))){
@@ -330,6 +337,14 @@ window.cloudApi = (() => {
       const pos=all.findIndex(v=>v.id===id);
       return { entry, notes:await Promise.all(notes.map(safeNoteMedia)), additions,
         paging:{day:all.filter(v=>Date.parse(v.stamp)>=Date.parse(from)&&Date.parse(v.stamp)<Date.parse(to)),newer:all[pos-1]||null,older:all[pos+1]||null} };
+    }
+    if(path==='/entries/seen'&&data){
+      if(!unreadReady)return {seen:0};
+      if(!Number.isSafeInteger(data.id)||data.id<1)throw Error('日记标识无效');
+      await request('/rest/v1/entries?id=eq.'+data.id+'&author=neq.'+slot+'&seen_at=is.null',{
+        method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({seen_at:new Date().toISOString()})
+      });
+      return {seen:1};
     }
     if(path==='/notes/seen'&&data){
       if(!unreadReady)return {seen:0};

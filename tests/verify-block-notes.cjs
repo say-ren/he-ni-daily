@@ -36,6 +36,8 @@ async function verifyCloud(){
       assert.equal(inserted.length,1);assert.equal(inserted[0].block_key,'voice:1');
       await sandbox.window.cloudApi('/notes/seen',{ids:[21]});
       assert.ok(calls.some(c=>c.includes('id=in.(21)')&&c.includes('author=neq.A')&&c.includes('seen_at=is.null')),'云端只标记对方未读留言');
+      await sandbox.window.cloudApi('/entries/seen',{id:1});
+      assert.ok(calls.some(c=>c.includes('/rest/v1/entries?id=eq.1')&&c.includes('author=neq.A')&&c.includes('seen_at=is.null')),'云端只标记对方未读日记');
     }else assert.ok(!calls.some(c=>c.includes('select=entry,start,end,target,photo_at,block_key')),'未迁移时不查询新列');
   }
 }
@@ -54,6 +56,8 @@ async function main(){
   assert.match(rollback,/^commit;/m);
   const unreadSql=fs.readFileSync(path.join(root,'cloud/note-unread.sql'),'utf8');
   assert.match(unreadSql,/grant update\(seen_at\) on public\.notes to authenticated/);
+  assert.match(unreadSql,/grant update\(seen_at\) on public\.entries to authenticated/);
+  assert.match(unreadSql,/create policy mark_other_entries_seen on public\.entries/);
   assert.match(unreadSql,/author<>public\.my_slot\(\)/);
   assert.match(unreadSql,/^commit;/m);
   server=cp.spawn(process.execPath,[path.join(tmp,'server.cjs')],{env:{...process.env,JOURNAL_PORT:String(port),JOURNAL_HOST:'127.0.0.1'},stdio:'ignore'});
@@ -90,7 +94,10 @@ async function main(){
   assert.equal(data.notes.length,9);assert.equal(data.notes.filter(n=>n.block_key==='voice:0').length,1);assert.equal(data.notes.filter(n=>n.block_key==='voice:1').length,1);
   assert.equal(data.notes.filter(n=>n.author==='A'&&!n.seen_at).length,4,'对方新留言应逐条未读');
   assert.equal((await call('/notes/seen',{ids:[old.body.note.id]},a)).body.seen,0,'作者不能标记自己的留言');
-  assert.equal((await call('/date/'+id,undefined,b)).body.entries.find(v=>v.id===id).unread_count,4);
+  const dateRow=(await call('/date/'+id,undefined,b)).body.entries.find(v=>v.id===id);
+  assert.equal(dateRow.unread_count,4);assert.equal(dateRow.entry_unread,true,'新日记与留言应分别计未读');
+  assert.equal((await call('/entries',undefined,b)).body.unread.find(v=>v.date==='2026-12-24')?.count,5,'日期层只合并显示新日记与新留言总数');
+  assert.equal((await call('/entries/seen',{id},a)).body.seen,0,'作者不能把自己日记标记为已读');
   assert.equal(data.notes.find(n=>n.body==='旧选区').target,'text');
   assert.ok((await call('/export')).body.notes.some(n=>n.block_key==='voice:1'),'备份应保留块标识');
   browser=cp.spawn(edge,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-extensions','--remote-debugging-port='+debugPort(),'--user-data-dir='+path.join(tmp,'edge'),'about:blank'],{stdio:'ignore'});
@@ -131,9 +138,10 @@ async function main(){
   assert.equal(ui.whole,true,'结束在换行处的旧留言仍可从原文进入');
   assert.equal(ui.hasOverview,false,'不再保留重复的全部留言入口');
   assert.equal(ui.after,ui.before,'收起后应回到原文位置');assert.ok(ui.overflow<=0,'手机不应横向溢出');assert.ok(ui.markHeight<=32,'留言标识应紧凑');
+  assert.equal((await call('/date/'+id,undefined,b)).body.entries.find(v=>v.id===id).entry_unread,false,'打开原文后才清新日记提示');
   const dateJump=await evaluate(`await act('date:${id}');
     const day=document.querySelector('#datePage'),scroll=day.querySelector('.scroll');scroll.scrollTop=80;const before=scroll.scrollTop;
-    const beforeUnread=day.querySelector('.entry-replies .unread-badge')?.textContent;
+    const beforeUnread=day.querySelector('.entry-unread-count')?.textContent;
     day.querySelector('.entry-replies').click();
     for(let i=0;i<40&&document.querySelector('#reader').hidden;i++)await new Promise(r=>setTimeout(r,100));
     const readerOpen=!document.querySelector('#reader').hidden,threadClosed=document.querySelector('#thread').hidden;
@@ -143,18 +151,19 @@ async function main(){
     const reply=document.querySelector('#msgs').textContent,photo=!!document.querySelector('#thread .photo-quote img');
     for(let i=0;i<40&&document.querySelector('#reader [data-action="blockThread:photo:0"]').classList.contains('has-unread');i++)await new Promise(r=>setTimeout(r,100));
     document.querySelector('#thread [data-action=backThread]').click();
-    const afterUnread=day.querySelector('.entry-replies .unread-badge')?.textContent;
+    const afterUnread=day.querySelector('.entry-unread-count')?.textContent;
     await act('readerBack');
     return {beforeUnread,readerOpen,threadClosed,stillUnread,reply,photo,afterUnread,backToDate:!day.hidden,kept:scroll.scrollTop===before};`);
   assert.match(dateJump.reply,/对方最新照片留言/);
   assert.deepEqual({beforeUnread:dateJump.beforeUnread,readerOpen:dateJump.readerOpen,threadClosed:dateJump.threadClosed,stillUnread:dateJump.stillUnread,photo:dateJump.photo,afterUnread:dateJump.afterUnread,backToDate:dateJump.backToDate,kept:dateJump.kept},
-    {beforeUnread:'3 条未读',readerOpen:true,threadClosed:true,stillUnread:true,photo:true,afterUnread:'2 条未读',backToDate:true,kept:true},'日期页只提示未读，进入原文不清除；打开具体对话才清除这一处');
+    {beforeUnread:'3',readerOpen:true,threadClosed:true,stillUnread:true,photo:true,afterUnread:'2',backToDate:true,kept:true},'当天列表在每篇旁提示未读；打开具体对话才清除这一处');
   const bSecondDevice=await login('茜茜');
   const secondFeed=(await call('/entries',undefined,bSecondDevice)).body;
   assert.equal(secondFeed.unread.find(v=>v.date==='2026-12-24')?.count,2,'另一设备应读到同一账户的未读状态');
+  assert.equal((await call('/date/'+id,undefined,bSecondDevice)).body.entries.find(v=>v.id===id).entry_unread,false,'打开原文后另一设备也应看到日记已读');
   assert.equal((await call('/notes/seen',{ids:[incoming.body.note.id]},bSecondDevice)).body.seen,0,'重复标记应保持幂等');
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:2,mobile:true});
-  const narrow=await evaluate(`await home();return {badge:document.querySelector('#home .unread-badge')?.textContent,
+  const narrow=await evaluate(`await home();return {badge:document.querySelector('#home .date-link .unread-count')?.textContent,
     overflow:document.documentElement.scrollWidth-innerWidth};`);
   assert.equal(narrow.badge,'2');assert.ok(narrow.overflow<=0,'320px 未读提示不应造成横向溢出');
   await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});

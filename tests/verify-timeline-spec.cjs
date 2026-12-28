@@ -184,43 +184,24 @@ async function verifyBrowser(ctx){
   const home=await cdp.eval(`return {
     latest:!!document.querySelector('#home .latest-entry'),replies:!!document.querySelector('#home .reply-area'),
     dates:document.querySelectorAll('#home .date-link').length,
-    activity:[...document.querySelectorAll('#home .date-activity')].map(e=>e.textContent),
-    summaries:[...document.querySelectorAll('#home .date-summary')].map(s=>({
-      texts:[...s.querySelectorAll('.date-activity')].map(e=>e.textContent),
-      clipped:[...s.querySelectorAll('.date-activity')].some(e=>e.scrollWidth>e.clientWidth+1),
-      sameColor:[...s.querySelectorAll('.activity-part')].every(e=>getComputedStyle(e).color===getComputedStyle(s.closest('.date-link').querySelector('.date-main')).color),
-      left:Math.round(s.querySelector('.date-activity').getBoundingClientRect().left)})),
+    badges:[...document.querySelectorAll('#home .date-link .unread-count')].map(e=>e.textContent),
+    summaries:document.querySelectorAll('#home .date-summary').length,
     overflow:document.documentElement.scrollWidth-window.innerWidth}`);
   assert.equal(home.latest,false,'首页不得有最近日记卡片');
   assert.equal(home.replies,false,'首页不得有最近回复卡片');
   assert.ok(home.dates>0,'日期归档为唯一主入口');
-  assert.ok(home.activity.some(t=>/写下 \d+ 篇/.test(t)),'日期行应显示对方按日写作数: '+JSON.stringify(home.activity));
-  assert.ok(!home.activity.some(t=>/新写|新回复/.test(t)),'退化路径不得使用「新」字');
-  assert.ok(!home.activity.some(t=>/ 0 条/.test(t)),'无内容不显示 0 项');
-  assert.ok(!home.activity.some(t=>!t.trim()),'不得渲染空的信息槽');
-  assert.ok(home.summaries.every(s=>s.texts.length===1&&s.texts[0]),'每行右侧信息为单行、无空槽');
-  assert.equal(new Set(home.summaries.map(s=>s.left)).size,1,'各日期行信息块最左端应对齐: '+JSON.stringify(home.summaries.map(s=>s.left)));
-  assert.ok(home.activity.every(t=>(t.match(/练习/g)||[]).length<=1),'同一行人名只出现一次: '+JSON.stringify(home.activity));
-  assert.ok(home.activity.some(t=>/^练习写下 \d+ 篇\s*·\s*留言 \d+ 条$/.test(t)),'两项都有时信息完整: '+JSON.stringify(home.activity));
-  assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习留言 \d+ 条$/.test(s.texts[0])),'没有写下时只显示带名字的留言: '+JSON.stringify(home.summaries));
-  assert.ok(home.activity.every(t=>!/^留言/.test(t)),'留言文案必须带对方名字');
-  assert.ok(home.summaries.some(s=>s.texts.length===1&&/^练习什么都没留下$/.test(s.texts[0])),'两项都没有时显示对方什么都没留下: '+JSON.stringify(home.summaries));
-  assert.ok(home.summaries.every(s=>!s.clipped),'信息块不得截断内容: '+JSON.stringify(home.summaries));
-  assert.ok(home.summaries.every(s=>s.sameColor),'日期信息与星期应使用相同的次要文字颜色');
+  assert.ok(home.badges.length>0,'有新内容的日期应出现数字红点');
+  assert.equal(home.summaries,0,'首页日期行不提前解释未读来源');
   assert.equal(home.overflow,0,'首页 390px 无横向溢出');
-  // 真机字体放大与 ≤360px 窄屏：允许自然换行，但不能截断或横向溢出。
+  // ≤360px 窄屏：数字红点固定在日期行右上角，不与箭头重叠。
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
   const scaled=await cdp.eval(`
-    document.querySelectorAll('#home .date-activity').forEach(e=>e.style.fontSize='16px');
     dispatchEvent(new Event('resize'));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-    const rows=[...document.querySelectorAll('#home .date-summary')].map(s=>{const e=s.querySelector('.date-activity');
-      return {left:Math.round(e.getBoundingClientRect().left),clipped:e.scrollWidth>e.clientWidth+1,h:Math.round(e.getBoundingClientRect().height),fs:parseFloat(getComputedStyle(e).fontSize)}});
+    const rows=[...document.querySelectorAll('#home .date-link .unread-count')].map(e=>{const dot=e.getBoundingClientRect(),row=e.closest('.date-link').getBoundingClientRect();
+      return {topRight:dot.top>=row.top&&dot.top<row.top+22&&dot.right<=row.right+1}});
     const overflow=document.documentElement.scrollWidth-window.innerWidth;
-    document.querySelectorAll('#home .date-activity').forEach(e=>e.style.fontSize='');
     return {rows,overflow};`);
-  assert.ok(scaled.rows.every(r=>!r.clipped),'360px + 1.3 倍字体下仍不截断: '+JSON.stringify(scaled.rows));
-  assert.equal(new Set(scaled.rows.map(r=>r.left)).size,1,'字体放大后信息区左端仍对齐');
-  assert.ok(scaled.rows.every(r=>r.h>=r.fs),'360px + 约 1.3 倍字体下信息仍可见: '+JSON.stringify(scaled.rows));
+  assert.ok(scaled.rows.every(r=>r.topRight),'360px 日期未读数应在右上角');
   assert.equal(scaled.overflow,0,'360px 放大字体无横向溢出');
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
 

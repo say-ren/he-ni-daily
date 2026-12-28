@@ -47,11 +47,11 @@ class CDP{
       document.querySelector('#password').value=${JSON.stringify(accounts.A)};
       document.querySelector('#login form button[type=submit],#login form button.primary').click();
       for(let i=0;i<60&&!document.querySelector('#home');i++)await new Promise(r=>setTimeout(r,100));
-      return {months:document.querySelectorAll('#home .month').length,dates:document.querySelectorAll('#home .date-link').length,more:!!document.querySelector('#home [data-action=moreDates]'),activity:document.querySelector('#home .date-activity')?.textContent||''};
+      return {months:document.querySelectorAll('#home .month').length,dates:document.querySelectorAll('#home .date-link').length,more:!!document.querySelector('#home [data-action=moreDates]'),unread:document.querySelectorAll('#home .date-link .unread-count').length};
     `);
     assert.equal(initial.months,3,'首页初始只显示最近 3 个月');
     assert.equal(initial.more,true,'应显示加载更早日期入口');
-    assert.ok(initial.activity.includes('茜茜'),'日期行应显示对方新增活动: '+initial.activity);
+    assert.ok(initial.unread>0,'日期行应只用红色数字提示未读');
     const expanded=await cdp.eval(`
       document.querySelector('#home [data-action=moreDates]').click();
       for(let i=0;i<60&&document.querySelector('#home [data-action=moreDates]');i++)await new Promise(r=>setTimeout(r,100));
@@ -77,7 +77,7 @@ class CDP{
     `);
     assert.ok(quote.quote.length>0,'日期页进入原文后应定位到对应原句');
     assert.equal(quote.msg,'这是旧日记上的原句回复','应打开对应批注对话');
-    console.log('OK: 首页按月展开('+initial.months+'→'+expanded.months+') / 日期活动提示 / 旧月份日期按需打开 / 原文气泡定位对话均正常');
+    console.log('OK: 首页按月展开('+initial.months+'→'+expanded.months+') / 日期未读数字 / 旧月份日期按需打开 / 原文气泡定位对话均正常');
   }finally{
     try{ws?.close()}catch{};try{require('./browser-helper.cjs').killTree(browser)}catch{};
     await Promise.all([browser?waitForExit(browser):Promise.resolve()]);

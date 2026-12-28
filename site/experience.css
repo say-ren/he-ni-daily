@@ -266,13 +266,11 @@ article p>.block-note-mark{margin-left:5px;vertical-align:middle}
 @media(max-width:360px){.compose-blocks>.block-voice,.compose-blocks>.voice-recorder{padding:10px}.block-actions button{flex:1 1 auto}}
 
 /* 时间线：保留日记页的连续阅读感，用紧凑元信息与引用回复提高扫读效率。 */
-.date-link{grid-template-columns:40px max-content minmax(0,1fr) 12px;align-items:center}
+.date-link{position:relative;grid-template-columns:40px max-content minmax(0,1fr) 12px;align-items:center}
 .date-link strong{grid-column:1;grid-row:1}
 .date-link .date-main{grid-column:2;grid-row:1;white-space:nowrap}
-.date-link .date-summary{grid-column:3;grid-row:1;min-width:0;text-align:right}
-.date-link .date-activity{display:flex;justify-content:flex-end;align-items:baseline;flex-wrap:wrap;column-gap:6px;font-size:12px;line-height:1.45;color:var(--muted);text-align:right}
-.date-link .date-activity .activity-part{max-width:100%;font-size:inherit;color:inherit;white-space:normal;overflow-wrap:anywhere}
-.unread-badge{display:inline-block;flex:none;margin-left:7px;padding:2px 6px;border-radius:9px;background:#b4514b;color:#fff;font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap;vertical-align:middle}
+.unread-count{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:19px;padding:0 5px;border-radius:99px;background:#b4514b;color:#fff!important;font:600 11px/1 var(--face)!important;font-variant-numeric:tabular-nums;white-space:nowrap}
+.date-link>.unread-count{position:absolute;top:6px;right:1px}
 .date-link>i{grid-column:4;grid-row:1}
 .archive-head{margin-top:20px}
 .day-entries{width:min(100%,760px);margin-inline:auto;padding-top:8px;padding-bottom:28px}
@@ -281,6 +279,8 @@ article p>.block-note-mark{margin-left:5px;vertical-align:middle}
 .timeline-meta{display:flex;align-items:baseline;justify-content:space-between;gap:12px;width:100%;min-height:30px;margin-bottom:2px;padding:0;border:0;border-radius:0;background:transparent;text-align:left;font-size:11px;line-height:1.3;color:var(--muted)}
 .timeline-author{font-weight:600;color:var(--accent)}
 .timeline-meta time{font-variant-numeric:tabular-nums;color:var(--muted)}
+.timeline-meta-end{display:inline-flex;align-items:center;gap:10px}
+.timeline-meta-end .unread-count{flex:none}
 .timeline-card{width:100%;min-width:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
 .timeline-blocks{display:flex;flex-direction:column;gap:12px;min-width:0}
 .content-block{display:block;min-width:0}
