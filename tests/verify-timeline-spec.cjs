@@ -188,12 +188,16 @@ async function verifyBrowser(ctx){
     dates:document.querySelectorAll('#home .date-link').length,
     badges:[...document.querySelectorAll('#home .date-link .unread-count')].map(e=>e.textContent),
     summaries:document.querySelectorAll('#home .date-summary').length,
+    activity:[...document.querySelectorAll('#home .date-link .date-activity')].map(e=>e.textContent),
     overflow:document.documentElement.scrollWidth-window.innerWidth}`);
   assert.equal(home.latest,false,'首页不得有最近日记卡片');
   assert.equal(home.replies,false,'首页不得有最近回复卡片');
   assert.ok(home.dates>0,'日期归档为唯一主入口');
   assert.equal(home.badges.length,0,'日期归档不显示已读红点');
   assert.equal(home.summaries,0,'首页日期行不提前解释未读来源');
+  assert.ok(home.activity.some(s=>/练习写下 \d+ 篇 · 练习留言 \d+ 条/.test(s)),'写作和留言都应带对方名字');
+  assert.ok(home.activity.includes('练习留言 1 条'),'只有留言的日期也应写出对方名字');
+  assert.ok(home.activity.includes('练习什么都没留下'),'没有对方内容的日期应显示明确空状态');
   assert.ok(await cdp.eval(`return !!document.querySelector('#home [data-action=activityOpen]')`),'首页应有今日动态入口');
   assert.equal(home.overflow,0,'首页 390px 无横向溢出');
   // ≤360px 窄屏：数字红点固定在日期行右上角，不与箭头重叠。

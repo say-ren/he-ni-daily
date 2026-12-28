@@ -152,8 +152,8 @@ async function home(background=false){
     const title=ym===month?'':'<h3 class="month">'+ym+'</h3>';month=ym;
     const weekday=stamp.toLocaleDateString('zh-CN',{weekday:'long'});
     const act=activity.get(dateKeyOf(stamp));
-    const parts=[];if(act?.entries)parts.push(other+'写下 '+act.entries+' 篇');if(act?.notes)parts.push('留言 '+act.notes+' 条');
-    const summary=parts.length?'<small class="date-activity">'+esc(parts.join(' · '))+'</small>':'';
+    const parts=[];if(act?.entries)parts.push(other+'写下 '+act.entries+' 篇');if(act?.notes)parts.push(other+'留言 '+act.notes+' 条');
+    const summary='<small class="date-activity">'+esc(parts.length?parts.join(' · '):other+'什么都没留下')+'</small>';
     return title+'<button class="date-link" data-action="date:'+items[0].id+'"><strong>'+String(stamp.getDate()).padStart(2,'0')+'</strong><span class="date-main">'+weekday+'</span>'+summary+'<i aria-hidden="true">›</i></button>'
   }).join('');
   const more=dateItems.length>visible.length?'<button class="date-more" data-action="moreDates">加载更早的日期</button>':'';
